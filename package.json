@@ -1,0 +1,10 @@
+{
+  "name": "feutech-schedule-optimizer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline FEU Tech mix-and-match schedule optimizer",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "npm run build && node tests/html-structure.js && node tests/solver-regression.js"
+  }
+}

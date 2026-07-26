@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FEU Tech Schedule Optimizer</title>
+  <!-- STYLES -->
+</head>
+<body>
+  <main class="v1-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <button class="brand-mark" id="easterEggTrigger" type="button" aria-label="FEU Tech">FT</button>
+        <div class="brand-copy">
+          <h1>FEU Tech Schedule Optimizer</h1>
+          <p>1st Term · SY 2026–2027 · Offline planning workspace</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="compact-button" id="themeButton" type="button" aria-label="Switch color theme" title="Switch color theme">
+          ◐ <span class="button-label" id="themeButtonLabel">Dark</span>
+        </button>
+        <button class="compact-button" id="undoButton" type="button" title="Undo last change (Ctrl+Z)" disabled>
+          ↶ <span class="button-label">Undo</span>
+        </button>
+        <button class="compact-button" id="resetButton" type="button" title="Restore the default preferences">
+          Reset
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <section class="schedule-stage" aria-label="Current schedule">
+        <div class="schedule-toolbar">
+          <div class="schedule-heading">
+            <div class="heading-line">
+              <h2 id="scheduleTitle">Best mix-and-match timetable</h2>
+              <span class="freshness-badge" id="resultFreshness" data-state="current">Current</span>
+            </div>
+            <p id="scheduleSubtitle">Preparing your schedule…</p>
+          </div>
+          <div class="option-switcher" aria-label="Schedule alternatives">
+            <button class="icon-button" id="previousOption" type="button" aria-label="Previous schedule">←</button>
+            <select id="scheduleOption" aria-label="Selected schedule option"></select>
+            <button class="icon-button" id="nextOption" type="button" aria-label="Next schedule">→</button>
+          </div>
+        </div>
+
+        <div class="calendar-shell" id="calendarShell" aria-live="polite">
+          <div class="empty-stage">
+            <div>
+              <h2>Building the first option</h2>
+              <p>The optimizer is checking time conflicts, protected days, availability, and fallback strength.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="schedule-footer" id="scheduleMetrics" aria-label="Schedule summary"></div>
+      </section>
+
+      <aside class="control-rail" id="controlRail" aria-label="Schedule controls">
+        <section class="bento-card" data-panel="generate">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">✦</span>
+              <div><h3>Generate</h3><p>Build and navigate ranked options</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse Generate panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <button class="primary-wide" id="generateButton" type="button">Generate best schedule</button>
+            <div class="info-grid" id="preferenceSummary" aria-label="Active preference summary"></div>
+            <p class="setting-help" id="generationStatus">Preferences are ready.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="free-days">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">○</span>
+              <div><h3>Days to keep free</h3><p>Every checked day stays class-free</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse free days panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="check-grid" id="freeDayChecks">
+              <div class="choice-check"><input type="checkbox" id="free-Monday" value="Monday"><label for="free-Monday">Monday</label></div>
+              <div class="choice-check"><input type="checkbox" id="free-Wednesday" value="Wednesday"><label for="free-Wednesday">Wednesday</label></div>
+              <div class="choice-check"><input type="checkbox" id="free-Thursday" value="Thursday"><label for="free-Thursday">Thursday</label></div>
+              <div class="choice-check"><input type="checkbox" id="free-Saturday" value="Saturday"><label for="free-Saturday">Saturday</label></div>
+            </div>
+            <p class="setting-help">With nothing checked, Auto prioritizes the fewest total class days. Every checked day becomes a hard free-day requirement.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="time-window">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">◷</span>
+              <div><h3>Earliest and latest</h3><p>Set grouped or day-specific windows</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse time window panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="mode-tabs" role="tablist" aria-label="Time preference mode">
+              <button class="mode-tab active" type="button" data-time-mode="grouped">Grouped</button>
+              <button class="mode-tab" type="button" data-time-mode="daily">Per day</button>
+            </div>
+            <div class="setting-row" id="groupedTimes"></div>
+            <div class="setting-row" id="dailyTimes" hidden></div>
+            <p class="setting-help">A class must start at or after the earliest time and end by the latest time.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="day-advisor">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">♡</span>
+              <div><h3>Matching day-off advisor</h3><p>Compare Mon, Wed, Thu, and Sat</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse day-off advisor panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="day-advisor" id="dayOffAdvisor"></div>
+            <p class="setting-help">Compares Monday, Wednesday, Thursday, and Saturday as the only protected day while keeping your current Full sections, locks, and time windows. More valid combinations means more enrollment flexibility.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="subjects">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">▦</span>
+              <div><h3>Subjects and sections</h3><p>Lock, switch, or replace one subject</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse subjects panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <p class="setting-help" style="margin-top:0">Lock keeps a subject unchanged during Generate. Arrows and dropdowns preview only compatible one-subject swaps; confirm the translucent preview with ✓.</p>
+            <div id="subjectControls" style="margin-top:10px"></div>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="section-status">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">!</span>
+              <div><h3>Section availability</h3><p>Available, avoid first, or full</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse availability panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="status-list" id="sectionStatuses"></div>
+            <p class="setting-help"><strong>Available</strong> uses normal ranking. <strong>Avoid</strong> is a strong personal preference against first-choice use but keeps the section as a fallback. <strong>Full</strong> is a hard exclusion.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="demand-risk">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">↗</span>
+              <div><h3>Demand risk</h3><p>Planning assumptions for popular blocks</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse demand risk panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="setting-row">
+              <div class="setting-label"><label for="tn45Risk">TN45 demand risk</label><span id="tn45RiskValue">9</span></div>
+              <input id="tn45Risk" type="range" min="1" max="10" value="9">
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><label for="tn48Risk">TN48 demand risk</label><span id="tn48RiskValue">9</span></div>
+              <input id="tn48Risk" type="range" min="1" max="10" value="9">
+            </div>
+            <p class="setting-help">Demand risk estimates how quickly a block may fill and gently reorders otherwise strong schedules. It does not make a section unavailable. Use Avoid for a stronger personal preference or Full only when a block cannot be selected.</p>
+          </div>
+        </section>
+
+        <section class="bento-card" data-panel="guidance">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">i</span>
+              <div><h3>Enrollment guidance</h3><p>Fragile choices and safe fallbacks</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse guidance panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <div class="insight-list" id="guidanceContent"></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  <section class="easter-egg" id="easterEgg" role="dialog" aria-modal="true" aria-labelledby="eggNumber" hidden>
+    <div class="fireworks" id="fireworks" aria-hidden="true"></div>
+    <div class="egg-content">
+      <div class="egg-number" id="eggNumber">67</div>
+      <p>You found the sixty-seven</p>
+      <button class="egg-close" id="eggClose" type="button">Back to the schedule</button>
+    </div>
+  </section>
+
+  <!-- SCRIPTS -->
+</body>
+</html>
