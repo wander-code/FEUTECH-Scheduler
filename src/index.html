@@ -62,10 +62,16 @@
             </div>
             <p id="scheduleSubtitle">Preparing your schedule…</p>
           </div>
-          <div class="option-switcher" aria-label="Schedule alternatives">
-            <button class="icon-button" id="previousOption" type="button" aria-label="Previous schedule">←</button>
-            <select id="scheduleOption" aria-label="Selected schedule option"></select>
-            <button class="icon-button" id="nextOption" type="button" aria-label="Next schedule">→</button>
+          <div class="schedule-tools">
+            <div class="schedule-file-actions" aria-label="Schedule file actions">
+              <button class="compact-button" id="saveScheduleButton" type="button" disabled>Save</button>
+              <button class="compact-button" id="downloadScheduleButton" type="button" disabled>Download PNG</button>
+            </div>
+            <div class="option-switcher" aria-label="Schedule alternatives">
+              <button class="icon-button" id="previousOption" type="button" aria-label="Previous schedule">←</button>
+              <select id="scheduleOption" aria-label="Selected schedule option"></select>
+              <button class="icon-button" id="nextOption" type="button" aria-label="Next schedule">→</button>
+            </div>
           </div>
         </div>
 
@@ -171,6 +177,20 @@
               <button class="compact-button" id="addRiskBlock" type="button">Add block</button>
             </div>
             <p class="setting-help">Add only the blocks you expect to fill quickly. Risk reorders otherwise valid schedules; it never marks an offering Full.</p>
+          </div>
+        </section>
+
+        <section class="bento-card saved-schedules-card" data-panel="saved-schedules">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">▣</span>
+              <div><h3>Saved schedules</h3><p>Edit, copy, export, or remove versions</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse saved schedules panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <p class="setting-help" style="margin-top:0">Saved only on this device. Open any version to continue editing it, or copy it before trying a different arrangement.</p>
+            <div class="saved-schedule-list" id="savedScheduleList"></div>
           </div>
         </section>
 

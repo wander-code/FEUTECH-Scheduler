@@ -13,6 +13,8 @@ It can:
 - show backup sections; and
 - let you hover and edit classes directly on the timetable;
 - let you make a custom schedule from real listed sections with live conflict checks; and
+- save, rename, copy, reopen, and delete schedule versions on your device;
+- download the timetable as a PNG image; and
 - compare Monday, Wednesday, Thursday, and Saturday as possible days off.
 
 ## How to use it
@@ -46,6 +48,9 @@ or Brave. The app works without an internet connection.
 - **Most flexible day** recalculates when an individual offering is marked Full.
 - Hover a timetable class to highlight all meetings for that subject.
 - Click a timetable class to switch, lock, avoid, or mark that subject offering Full.
+- Press **Save** above the timetable to create or update a local version.
+- Open **Saved schedules** to rename, copy, reopen, export, or delete a version.
+- **Download PNG** saves the timetable currently on screen as an image.
 - Use **Undo** or `Ctrl+Z` to reverse a change.
 
 The timetable was copied from provided schedule screenshots. Always verify

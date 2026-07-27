@@ -18,6 +18,7 @@
   } = globalThis.FEUScheduler.solver;
 
       const STORAGE_KEY = "feutech-scheduler-v1";
+      const SAVED_SCHEDULES_KEY = "feutech-scheduler-saved-v1";
       const THEME_KEY = "feutech-scheduler-theme";
       const TIME_OPTIONS = [7, 9, 11, 13, 15, 17, 19, 21];
 
@@ -56,7 +57,10 @@
         manualOpenSubject: null,
         history: [],
         dirty: false,
-        generationAttempted: false
+        generationAttempted: false,
+        savedSchedules: [],
+        activeSavedId: null,
+        savedDirty: false
       };
 
       const ui = {
@@ -84,6 +88,9 @@
         scheduleOption: document.getElementById("scheduleOption"),
         previousOption: document.getElementById("previousOption"),
         nextOption: document.getElementById("nextOption"),
+        saveScheduleButton: document.getElementById("saveScheduleButton"),
+        downloadScheduleButton: document.getElementById("downloadScheduleButton"),
+        savedScheduleList: document.getElementById("savedScheduleList"),
         preferenceSummary: document.getElementById("preferenceSummary"),
         freeDayChecks: document.getElementById("freeDayChecks"),
         dayOffAdvisor: document.getElementById("dayOffAdvisor"),
@@ -250,6 +257,80 @@
         }
       }
 
+      function savedPreferenceSnapshot() {
+        return clone({
+          freeDays: appState.prefs.freeDays,
+          timeMode: appState.prefs.timeMode,
+          groupedTimes: appState.prefs.groupedTimes,
+          dailyTimes: appState.prefs.dailyTimes,
+          risks: appState.prefs.risks,
+          statuses: appState.prefs.statuses,
+          locks: appState.prefs.locks
+        });
+      }
+
+      function validSavedSelection(selection) {
+        return Object.fromEntries(SUBJECTS.flatMap(subject => {
+          const section = selection?.[subject.code];
+          const exists = offerings[subject.code].some(option => option.section === section);
+          return exists ? [[subject.code, section]] : [];
+        }));
+      }
+
+      function normalizeSavedSchedule(record, index) {
+        if (!record || typeof record !== "object") return null;
+        const selection = validSavedSelection(record.selection);
+        if (!Object.keys(selection).length) return null;
+        const now = new Date().toISOString();
+        return {
+          id: String(record.id || `saved-${index + 1}-${Date.now()}`),
+          name: String(record.name || `Schedule ${index + 1}`).slice(0, 80),
+          createdAt: record.createdAt || now,
+          updatedAt: record.updatedAt || record.createdAt || now,
+          selection,
+          prefs: record.prefs && typeof record.prefs === "object" ? record.prefs : {}
+        };
+      }
+
+      function loadSavedSchedules() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(SAVED_SCHEDULES_KEY) || "[]");
+          appState.savedSchedules = Array.isArray(saved)
+            ? saved.map(normalizeSavedSchedule).filter(Boolean)
+            : [];
+        } catch {
+          appState.savedSchedules = [];
+        }
+      }
+
+      function persistSavedSchedules() {
+        try {
+          localStorage.setItem(SAVED_SCHEDULES_KEY, JSON.stringify(appState.savedSchedules));
+        } catch {
+          showToast("This browser could not save the schedule locally.");
+        }
+      }
+
+      function newSavedScheduleId() {
+        if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+        return `schedule-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      }
+
+      function nextSavedScheduleName() {
+        const used = new Set(appState.savedSchedules.map(record => record.name));
+        let number = appState.savedSchedules.length + 1;
+        while (used.has(`Schedule ${number}`)) number++;
+        return `Schedule ${number}`;
+      }
+
+      function activeSavedSchedule() {
+        return appState.savedSchedules.find(record => record.id === appState.activeSavedId) || null;
+      }
+
+      function markSavedScheduleDirty() {
+        if (appState.activeSavedId) appState.savedDirty = true;
+      }
+
       function loadTheme() {
         try {
           const saved = localStorage.getItem(THEME_KEY);
@@ -340,9 +421,12 @@
 
       function markDirty(message = "Changes are pending. Apply keeps this schedule; Fill or Shuffle changes only unlocked subjects.") {
         appState.dirty = true;
+        markSavedScheduleDirty();
         ui.generationStatus.textContent = message;
         updateFreshness();
         updateGenerateActions();
+        updateSavedScheduleActions();
+        renderSavedSchedules();
         renderPreferenceSummary();
         renderManualBuilder();
         renderBoardEditor(currentCandidate());
@@ -735,12 +819,367 @@
           </div>`;
       }
 
+      function selectedOfferingsFromMap(selectionMap) {
+        return SUBJECTS.flatMap(subject => {
+          const section = selectionMap?.[subject.code];
+          const option = offerings[subject.code].find(item => item.section === section);
+          return option ? [{ subject: subject.code, ...option }] : [];
+        });
+      }
+
+      function savedScheduleSummary(record) {
+        const selected = selectedOfferingsFromMap(record.selection);
+        const classDays = new Set(selected.flatMap(item => item.meetings.map(meeting => meeting.day))).size;
+        return `${selected.length} of ${SUBJECTS.length} subjects · ${classDays} class day${classDays === 1 ? "" : "s"}`;
+      }
+
+      function formatSavedDate(value) {
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return "Saved locally";
+        return `Updated ${date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
+      }
+
+      function renderSavedSchedules() {
+        if (!appState.savedSchedules.length) {
+          ui.savedScheduleList.innerHTML = `
+            <div class="saved-schedule-empty">
+              <strong>No saved versions yet</strong>
+              <span>Build a schedule, then press Save above the timetable.</span>
+            </div>`;
+          return;
+        }
+        ui.savedScheduleList.innerHTML = appState.savedSchedules.map(record => {
+          const active = record.id === appState.activeSavedId;
+          return `
+            <article class="saved-schedule-item ${active ? "active" : ""}" data-saved-id="${safeText(record.id)}">
+              <div class="saved-schedule-heading">
+                <input class="saved-schedule-name" type="text" value="${safeText(record.name)}"
+                  data-saved-name="${safeText(record.id)}" maxlength="80" aria-label="Saved schedule name">
+                ${active ? `<span class="saved-version-badge">${appState.savedDirty ? "Edited" : "Open"}</span>` : ""}
+              </div>
+              <p>${safeText(savedScheduleSummary(record))}</p>
+              <small>${safeText(formatSavedDate(record.updatedAt))}</small>
+              <div class="saved-schedule-actions">
+                <button type="button" data-saved-action="open" data-saved-id="${safeText(record.id)}">${active ? "Reload" : "Open"}</button>
+                <button type="button" data-saved-action="copy" data-saved-id="${safeText(record.id)}">Copy</button>
+                <button type="button" data-saved-action="png" data-saved-id="${safeText(record.id)}">PNG</button>
+                <button class="danger" type="button" data-saved-action="delete" data-saved-id="${safeText(record.id)}">Delete</button>
+              </div>
+            </article>`;
+        }).join("");
+      }
+
+      function updateSavedScheduleActions() {
+        const candidate = currentCandidate();
+        const active = activeSavedSchedule();
+        ui.saveScheduleButton.disabled = !candidate;
+        ui.downloadScheduleButton.disabled = !candidate;
+        ui.saveScheduleButton.textContent = active
+          ? appState.savedDirty ? "Update saved" : "Saved"
+          : "Save";
+        ui.saveScheduleButton.title = active
+          ? `Update ${active.name} with the timetable currently on screen`
+          : "Save this timetable as a new local version";
+        ui.downloadScheduleButton.title = candidate
+          ? "Download the timetable currently on screen as a PNG image"
+          : "Build a schedule before downloading an image";
+      }
+
+      function saveCurrentSchedule() {
+        const candidate = currentCandidate();
+        if (!candidate) {
+          showToast("Build a schedule before saving a version.");
+          return;
+        }
+        const selection = currentSelectionMap(candidate);
+        const now = new Date().toISOString();
+        const active = activeSavedSchedule();
+        if (active) {
+          active.selection = { ...selection };
+          active.prefs = savedPreferenceSnapshot();
+          active.updatedAt = now;
+          showToast(`${active.name} updated.`);
+        } else {
+          const record = {
+            id: newSavedScheduleId(),
+            name: nextSavedScheduleName(),
+            createdAt: now,
+            updatedAt: now,
+            selection: { ...selection },
+            prefs: savedPreferenceSnapshot()
+          };
+          appState.savedSchedules.unshift(record);
+          appState.activeSavedId = record.id;
+          showToast(`${record.name} saved on this device.`);
+        }
+        appState.savedDirty = false;
+        persistSavedSchedules();
+        renderSavedSchedules();
+        updateSavedScheduleActions();
+      }
+
+      function restoreSavedPreferences(snapshot = {}) {
+        const defaults = defaultPreferences();
+        const currentLayout = {
+          collapsed: appState.prefs.collapsed,
+          panelHeights: appState.prefs.panelHeights
+        };
+        appState.prefs = {
+          ...defaults,
+          ...currentLayout,
+          freeDays: Array.isArray(snapshot.freeDays)
+            ? snapshot.freeDays.filter(day => FREE_DAY_CHOICES.includes(day))
+            : defaults.freeDays,
+          timeMode: snapshot.timeMode === "daily" ? "daily" : "grouped",
+          groupedTimes: {
+            tf: { ...defaults.groupedTimes.tf, ...(snapshot.groupedTimes?.tf || {}) },
+            other: { ...defaults.groupedTimes.other, ...(snapshot.groupedTimes?.other || {}) }
+          },
+          dailyTimes: Object.fromEntries(DAYS.map(day => [
+            day,
+            { ...defaults.dailyTimes[day], ...(snapshot.dailyTimes?.[day] || {}) }
+          ])),
+          risks: { ...(snapshot.risks || defaults.risks) },
+          statuses: { ...defaults.statuses, ...(snapshot.statuses || {}) },
+          locks: { ...(snapshot.locks || {}) }
+        };
+      }
+
+      function openSavedSchedule(id) {
+        const record = appState.savedSchedules.find(item => item.id === id);
+        if (!record) return;
+        if (currentCandidate()) pushHistory();
+        restoreSavedPreferences(record.prefs);
+        const selection = validSavedSelection(record.selection);
+        syncCandidateFromDraft(selection);
+        appState.prefs.lastSelection = { ...selection };
+        appState.activeSavedId = record.id;
+        appState.savedDirty = false;
+        appState.activeBoardSubject = null;
+        appState.manualOpenSubject = null;
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        syncPreferenceControls();
+        initPanels();
+        savePreferences();
+        renderApp();
+        showToast(`${record.name} opened for editing.`);
+      }
+
+      function copySavedSchedule(id) {
+        const source = appState.savedSchedules.find(item => item.id === id);
+        if (!source) return;
+        const now = new Date().toISOString();
+        const copy = {
+          ...clone(source),
+          id: newSavedScheduleId(),
+          name: `${source.name} copy`.slice(0, 80),
+          createdAt: now,
+          updatedAt: now
+        };
+        appState.savedSchedules.unshift(copy);
+        persistSavedSchedules();
+        openSavedSchedule(copy.id);
+        showToast(`${copy.name} created as an independent version.`);
+      }
+
+      function deleteSavedSchedule(id) {
+        const record = appState.savedSchedules.find(item => item.id === id);
+        if (!record) return;
+        const approved = typeof globalThis.confirm === "function"
+          ? globalThis.confirm(`Delete "${record.name}"? The timetable on screen will stay open.`)
+          : true;
+        if (!approved) return;
+        appState.savedSchedules = appState.savedSchedules.filter(item => item.id !== id);
+        if (appState.activeSavedId === id) {
+          appState.activeSavedId = null;
+          appState.savedDirty = false;
+        }
+        persistSavedSchedules();
+        renderSavedSchedules();
+        updateSavedScheduleActions();
+        showToast(`${record.name} deleted from saved versions.`);
+      }
+
+      function renameSavedSchedule(id, name) {
+        const record = appState.savedSchedules.find(item => item.id === id);
+        if (!record) return;
+        const trimmed = String(name || "").trim();
+        if (!trimmed) {
+          renderSavedSchedules();
+          showToast("A saved schedule needs a name.");
+          return;
+        }
+        record.name = trimmed.slice(0, 80);
+        record.updatedAt = new Date().toISOString();
+        persistSavedSchedules();
+        renderSavedSchedules();
+        updateSavedScheduleActions();
+      }
+
+      function roundedRect(context, x, y, width, height, radius) {
+        const r = Math.min(radius, width / 2, height / 2);
+        context.beginPath();
+        context.moveTo(x + r, y);
+        context.arcTo(x + width, y, x + width, y + height, r);
+        context.arcTo(x + width, y + height, x, y + height, r);
+        context.arcTo(x, y + height, x, y, r);
+        context.arcTo(x, y, x + width, y, r);
+        context.closePath();
+      }
+
+      function fitCanvasText(context, text, maxWidth) {
+        let output = String(text);
+        while (output.length > 3 && context.measureText(output).width > maxWidth) {
+          output = `${output.slice(0, -2)}…`;
+        }
+        return output;
+      }
+
+      function downloadSchedulePng(selectionMap = currentSelectionMap(), scheduleName = activeSavedSchedule()?.name || "FEU Tech Schedule") {
+        const selected = selectedOfferingsFromMap(selectionMap);
+        if (!selected.length) {
+          showToast("Build a schedule before downloading an image.");
+          return;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = 1600;
+        canvas.height = 1080;
+        const context = canvas.getContext?.("2d");
+        if (!context) {
+          showToast("This browser cannot create a schedule image.");
+          return;
+        }
+
+        const colors = {
+          foreign: ["#f5d77d", "#5d4300"],
+          social: ["#e8909b", "#5a1620"],
+          environment: ["#8fb8ee", "#16375f"],
+          enterprise: ["#a8d58d", "#244f1a"],
+          architecture: ["#b9a0e9", "#35205f"],
+          elective: ["#efb1df", "#5a1f4d"]
+        };
+        const left = 112;
+        const top = 190;
+        const gridWidth = 1430;
+        const gridHeight = 800;
+        const dayWidth = gridWidth / DAYS.length;
+        const hourHeight = gridHeight / 14;
+
+        context.fillStyle = "#f6f3fb";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = "#211a31";
+        context.font = "800 52px system-ui, sans-serif";
+        context.fillText(fitCanvasText(context, scheduleName, 1120), 70, 78);
+        context.fillStyle = "#70667f";
+        context.font = "600 24px system-ui, sans-serif";
+        context.fillText("FEU Tech Schedule Optimizer · 1st Term, SY 2026–2027", 72, 120);
+        context.textAlign = "right";
+        context.fillText(`${selected.length} of ${SUBJECTS.length} subjects`, 1530, 80);
+        context.fillText(`Exported ${new Date().toLocaleDateString()}`, 1530, 118);
+        context.textAlign = "left";
+
+        context.fillStyle = "#ffffff";
+        roundedRect(context, 48, 154, 1504, 872, 28);
+        context.fill();
+        context.strokeStyle = "#ded8e8";
+        context.lineWidth = 2;
+        context.stroke();
+
+        context.fillStyle = "#f0ebf7";
+        context.fillRect(left, top, gridWidth, 54);
+        context.strokeStyle = "#ddd6e8";
+        context.lineWidth = 1;
+        for (let index = 0; index <= DAYS.length; index++) {
+          const x = left + dayWidth * index;
+          context.beginPath();
+          context.moveTo(x, top);
+          context.lineTo(x, top + 54 + gridHeight);
+          context.stroke();
+        }
+        for (let hour = 0; hour <= 14; hour++) {
+          const y = top + 54 + hourHeight * hour;
+          context.beginPath();
+          context.moveTo(left, y);
+          context.lineTo(left + gridWidth, y);
+          context.stroke();
+        }
+
+        context.fillStyle = "#3a304b";
+        context.font = "800 22px system-ui, sans-serif";
+        context.textAlign = "center";
+        DAYS.forEach((day, index) => {
+          context.fillText(day, left + dayWidth * index + dayWidth / 2, top + 35);
+        });
+        context.textAlign = "right";
+        context.font = "700 17px system-ui, sans-serif";
+        context.fillStyle = "#766b83";
+        for (let hour = 7; hour <= 21; hour++) {
+          const y = top + 54 + (hour - 7) * hourHeight;
+          context.fillText(displayHour(hour), left - 14, y + 6);
+        }
+        context.textAlign = "left";
+
+        selected.forEach(item => {
+          const subject = SUBJECTS.find(entry => entry.code === item.subject);
+          item.meetings.forEach(meeting => {
+            const dayIndex = DAYS.indexOf(meeting.day);
+            if (dayIndex < 0) return;
+            const x = left + dayWidth * dayIndex + 7;
+            const y = top + 54 + (meeting.start - 7) * hourHeight + 5;
+            const width = dayWidth - 14;
+            const height = Math.max(42, (meeting.end - meeting.start) * hourHeight - 10);
+            const [fill, ink] = colors[subject?.key] || ["#d8d0e6", "#312840"];
+            context.fillStyle = fill;
+            roundedRect(context, x, y, width, height, 13);
+            context.fill();
+            context.strokeStyle = `${ink}33`;
+            context.stroke();
+            context.save();
+            context.beginPath();
+            context.rect(x + 9, y + 7, width - 18, height - 14);
+            context.clip();
+            context.fillStyle = ink;
+            context.font = "800 19px system-ui, sans-serif";
+            context.fillText(fitCanvasText(context, subject?.short || item.subject, width - 20), x + 12, y + 28);
+            context.font = "700 16px system-ui, sans-serif";
+            context.fillText(`${item.subject} · ${item.section}`, x + 12, y + 51);
+            context.font = "600 14px system-ui, sans-serif";
+            context.fillText(`${displayHour(meeting.start)}–${displayHour(meeting.end)} · ${meeting.room}`, x + 12, y + 72);
+            context.restore();
+          });
+        });
+
+        context.fillStyle = "#756b82";
+        context.font = "600 16px system-ui, sans-serif";
+        context.fillText("Generated offline. Verify enrollment availability in the official FEU Tech portal.", 70, 1052);
+
+        const filename = `${String(scheduleName).trim().replace(/[<>:"/\\|?*]+/g, "-") || "FEU-Tech-Schedule"}.png`;
+        canvas.toBlob(blob => {
+          if (!blob) {
+            showToast("The schedule image could not be created.");
+            return;
+          }
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 800);
+          showToast(`${filename} downloaded.`);
+        }, "image/png");
+      }
+
       function renderApp() {
         const candidate = currentCandidate();
         renderOptionControls();
         renderMetrics(candidate);
         renderGuidance(candidate);
         renderManualBuilder(candidate);
+        renderSavedSchedules();
+        updateSavedScheduleActions();
 
         if (!candidate) {
           if (appState.generationAttempted) {
@@ -883,6 +1322,7 @@
           appState.prefs.locks[subjectCode] = section;
           showToast(`${subjectCode} ${section} locked for future generations.`);
         }
+        markSavedScheduleDirty();
         ui.generationStatus.textContent = appState.prefs.locks[subjectCode]
           ? `${subjectCode} will stay fixed during Fill and Shuffle.`
           : `${subjectCode} may now change during Fill or Shuffle.`;
@@ -916,6 +1356,7 @@
         pushHistory();
         appState.prefs.locks[subjectCode] = section;
         syncCandidateFromDraft(nextDraft, result.issues.length > 0);
+        markSavedScheduleDirty();
         appState.dirty = false;
         appState.generationAttempted = false;
         appState.activeBoardSubject = null;
@@ -936,6 +1377,7 @@
         if (appState.ranked.length < 2) return;
         appState.activeBoardSubject = null;
         appState.selectedIndex = (appState.selectedIndex + direction + appState.ranked.length) % appState.ranked.length;
+        markSavedScheduleDirty();
         appState.prefs.lastSelection = currentSelectionMap();
         savePreferences();
         renderApp();
@@ -986,6 +1428,7 @@
 
           appState.dirty = false;
           appState.generationAttempted = true;
+          markSavedScheduleDirty();
           ui.generateButton.disabled = false;
           const lockCount = Object.keys(appState.prefs.locks).length;
           if (appState.ranked.length) {
@@ -1031,6 +1474,7 @@
         const previous = appState.history.pop();
         if (!previous) return;
         appState.prefs = previous.prefs;
+        markSavedScheduleDirty();
         appState.activeBoardSubject = null;
         syncCandidateFromDraft(previous.selected);
         appState.manualOpenSubject = null;
@@ -1056,6 +1500,8 @@
         appState.evaluatedCount = 0;
         appState.dirty = false;
         appState.generationAttempted = false;
+        appState.activeSavedId = null;
+        appState.savedDirty = false;
         syncPreferenceControls();
         initPanels();
         savePreferences();
@@ -1296,6 +1742,35 @@
         markDirty(`${section} added to demand risk at 5/10.`);
       });
 
+      ui.saveScheduleButton.addEventListener("click", saveCurrentSchedule);
+      ui.downloadScheduleButton.addEventListener("click", () => downloadSchedulePng());
+      ui.savedScheduleList.addEventListener("click", event => {
+        const button = event.target.closest("button[data-saved-action]");
+        if (!button) return;
+        const { savedAction, savedId } = button.dataset;
+        if (savedAction === "open") openSavedSchedule(savedId);
+        if (savedAction === "copy") copySavedSchedule(savedId);
+        if (savedAction === "png") {
+          const record = appState.savedSchedules.find(item => item.id === savedId);
+          if (record) downloadSchedulePng(record.selection, record.name);
+        }
+        if (savedAction === "delete") deleteSavedSchedule(savedId);
+      });
+      ui.savedScheduleList.addEventListener("change", event => {
+        const input = event.target.closest("input[data-saved-name]");
+        if (input) renameSavedSchedule(input.dataset.savedName, input.value);
+      });
+      ui.savedScheduleList.addEventListener("input", event => {
+        const input = event.target.closest("input[data-saved-name]");
+        if (!input || !input.value.trim()) return;
+        const record = appState.savedSchedules.find(item => item.id === input.dataset.savedName);
+        if (!record) return;
+        record.name = input.value.slice(0, 80);
+        record.updatedAt = new Date().toISOString();
+        persistSavedSchedules();
+        updateSavedScheduleActions();
+      });
+
       ui.generateButton.addEventListener("click", () => generateSchedules());
       ui.shuffleRemainingButton.addEventListener("click", () => generateSchedules({ shuffle: true }));
       ui.applyPreferencesButton.addEventListener("click", applyPendingChanges);
@@ -1316,6 +1791,7 @@
       ui.scheduleOption.addEventListener("change", () => {
         if (appState.dirty) return;
         appState.selectedIndex = Number(ui.scheduleOption.value);
+        markSavedScheduleDirty();
         appState.prefs.lastSelection = currentSelectionMap();
         savePreferences();
         renderApp();
@@ -1350,6 +1826,7 @@
       document.addEventListener("click", () => setGenerateMenu(false));
 
       loadPreferences();
+      loadSavedSchedules();
       appState.prefs.locks = {};
       appState.prefs.lastSelection = {};
       appState.manualDraft = {};

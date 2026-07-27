@@ -94,6 +94,8 @@ globalThis.__schedulerTest = {
   validateManualSelection, manualOptionAvailability,
   analyzeFreeDayFlexibility, offeringKey, offeringStatus, sectionRisk,
   applyTheme, applyManualChoice, applyPendingChanges,
+  saveCurrentSchedule, openSavedSchedule, copySavedSchedule,
+  deleteSavedSchedule, renameSavedSchedule, loadSavedSchedules,
   openEasterEgg, closeEasterEgg, ui
 };
 `;
@@ -443,6 +445,25 @@ assert.equal(
   "Apply changes must preserve the configured schedule instead of generating a replacement."
 );
 assert.equal(api.appState.dirty, false, "Apply changes must clear the pending state.");
+
+api.appState.savedSchedules = [];
+api.appState.activeSavedId = null;
+api.saveCurrentSchedule();
+assert.equal(api.appState.savedSchedules.length, 1, "Save must create a local schedule version.");
+const originalSavedId = api.appState.savedSchedules[0].id;
+api.renameSavedSchedule(originalSavedId, "Thursday plan");
+assert.equal(api.appState.savedSchedules[0].name, "Thursday plan", "Saved schedules must be renameable.");
+api.copySavedSchedule(originalSavedId);
+assert.equal(api.appState.savedSchedules.length, 2, "Copy must create an independent schedule version.");
+const copiedSavedId = api.appState.activeSavedId;
+assert.notEqual(copiedSavedId, originalSavedId, "A copied version needs its own stable ID.");
+api.openSavedSchedule(originalSavedId);
+assert.equal(api.appState.activeSavedId, originalSavedId, "Open must make the selected saved version editable.");
+api.deleteSavedSchedule(copiedSavedId);
+assert.equal(api.appState.savedSchedules.length, 1, "Delete must remove only the selected saved version.");
+api.appState.savedSchedules = [];
+api.loadSavedSchedules();
+assert.equal(api.appState.savedSchedules.length, 1, "Saved schedule versions must reload from browser storage.");
 
 assert.equal(api.SUBJECTS.some(subject => subject.code === "GED0085"), false, "Gender and Society must remain excluded.");
 assert.equal(signature(solve(api.defaultPreferences())[0]), signature(solve(api.defaultPreferences())[0]), "Ranking must be deterministic.");

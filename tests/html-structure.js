@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const html = fs.readFileSync(path.join(__dirname, "..", "Schedule_Optimizer.html"), "utf8");
 const workspaceCss = fs.readFileSync(path.join(__dirname, "..", "src", "styles", "workspace.css"), "utf8");
-const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+const ids = [...html.matchAll(/(?:^|\s)id="([^"]+)"/g)].map(match => match[1]);
 const labels = [...html.matchAll(/<label[^>]+for="([^"]+)"/g)].map(match => match[1]);
 const duplicateIds = ids.filter((id, index) => ids.indexOf(id) !== index);
 const missingLabelTargets = labels.filter(target => !ids.includes(target));
@@ -14,7 +14,7 @@ assert.deepEqual(missingLabelTargets, [], `Labels without matching controls: ${m
 assert.equal((html.match(/<script>/g) || []).length, 1, "The offline build should use one inline script.");
 assert.ok(html.includes('class="workspace"'), "The fixed schedule/control workspace is missing.");
 assert.ok(html.indexOf('class="schedule-stage"') < html.indexOf('class="control-rail"'), "Schedule must precede the control rail.");
-assert.equal((html.match(/class="bento-card(?: [^"]*)?"/g) || []).length, 5, "Expected five non-redundant bento panels.");
+assert.equal((html.match(/class="bento-card(?: [^"]*)?"/g) || []).length, 6, "Expected six non-redundant bento panels.");
 assert.ok(
   html.includes('id="free-Monday"')
     && html.includes('id="free-Wednesday"')
@@ -87,5 +87,25 @@ assert.match(
 );
 assert.ok(html.includes('id="riskControls"') && html.includes('id="addRiskBlock"'), "Dynamic demand-risk controls are missing.");
 assert.ok(html.includes("offeringKey(subjectCode, section)"), "Availability must be stored per subject offering.");
+assert.ok(
+  html.includes('id="saveScheduleButton"')
+    && html.includes('id="downloadScheduleButton"')
+    && html.includes('id="savedScheduleList"'),
+  "Saved schedule and PNG actions are missing."
+);
+assert.ok(
+  html.includes("SAVED_SCHEDULES_KEY")
+    && html.includes("saveCurrentSchedule")
+    && html.includes("openSavedSchedule")
+    && html.includes("copySavedSchedule")
+    && html.includes("deleteSavedSchedule"),
+  "Saved schedule persistence and version actions are incomplete."
+);
+assert.ok(
+  html.includes("downloadSchedulePng")
+    && html.includes('canvas.toBlob')
+    && html.includes('"image/png"'),
+  "Offline PNG schedule export is missing."
+);
 
-console.log(`HTML structure checks passed: ${new Set(ids).size} unique IDs and 5 non-redundant bento panels.`);
+console.log(`HTML structure checks passed: ${new Set(ids).size} unique IDs and 6 non-redundant bento panels.`);

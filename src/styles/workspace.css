@@ -213,6 +213,18 @@
       justify-content: space-between;
       gap: 12px;
     }
+    .schedule-tools,
+    .schedule-file-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .schedule-tools { flex: 0 0 auto; }
+    .schedule-file-actions .compact-button {
+      min-height: 34px;
+      padding: 7px 10px;
+      font-size: .7rem;
+    }
     .schedule-heading { min-width: 0; }
     .heading-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .schedule-heading h2 { margin: 0; font-size: 1.05rem; letter-spacing: -.025em; }
@@ -750,6 +762,99 @@
     .risk-add-row { margin-top: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
     .risk-add-row select { min-width: 0; }
 
+    .saved-schedule-list {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .saved-schedule-empty {
+      padding: 18px 12px;
+      display: grid;
+      justify-items: center;
+      gap: 4px;
+      border: 1px dashed var(--line);
+      border-radius: 12px;
+      color: var(--muted);
+      background: var(--surface-soft);
+      text-align: center;
+    }
+    .saved-schedule-empty strong { color: var(--ink); font-size: .72rem; }
+    .saved-schedule-empty span { max-width: 250px; font-size: .62rem; line-height: 1.45; }
+    .saved-schedule-item {
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--surface-soft);
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .saved-schedule-item.active {
+      border-color: var(--brand-2);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-2) 18%, transparent);
+    }
+    .saved-schedule-heading {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .saved-schedule-name {
+      min-width: 0;
+      width: 100%;
+      padding: 6px 7px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      color: var(--ink);
+      background: transparent;
+      font-size: .74rem;
+      font-weight: 850;
+    }
+    .saved-schedule-name:hover,
+    .saved-schedule-name:focus {
+      border-color: var(--line);
+      background: var(--surface);
+      outline: none;
+    }
+    .saved-version-badge {
+      flex: 0 0 auto;
+      padding: 3px 7px;
+      border-radius: 99px;
+      color: var(--brand);
+      background: var(--brand-soft);
+      font-size: .52rem;
+      font-weight: 900;
+      text-transform: uppercase;
+    }
+    .saved-schedule-item p {
+      margin: 5px 7px 0;
+      color: var(--ink);
+      font-size: .63rem;
+      font-weight: 750;
+    }
+    .saved-schedule-item small {
+      display: block;
+      margin: 2px 7px 0;
+      color: var(--muted);
+      font-size: .55rem;
+    }
+    .saved-schedule-actions {
+      margin-top: 9px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .saved-schedule-actions button {
+      min-width: 0;
+      min-height: 30px;
+      padding: 5px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--ink);
+      background: var(--surface);
+      font-size: .58rem;
+      font-weight: 850;
+    }
+    .saved-schedule-actions button:hover { border-color: var(--brand-2); color: var(--brand); }
+    .saved-schedule-actions button.danger:hover { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+
     .insight-list { display: grid; gap: 7px; }
     .insight-item {
       padding: 9px 10px;
@@ -877,6 +982,9 @@
     html[data-theme="dark"] .mode-tab.active { background: #272133; color: var(--ink); }
     html[data-theme="dark"] select,
     html[data-theme="dark"] input { background-color: #211b2d; color: var(--ink); }
+    html[data-theme="dark"] .saved-schedule-name { background: transparent; }
+    html[data-theme="dark"] .saved-schedule-name:hover,
+    html[data-theme="dark"] .saved-schedule-name:focus { background: #272133; }
 
     .toast-stack {
       position: fixed;
@@ -958,7 +1066,9 @@
       .brand-copy p { display: none; }
       .top-actions .button-label { display: none; }
       .schedule-stage { min-height: 620px; padding: 9px; }
-      .schedule-toolbar { align-items: flex-start; }
+      .schedule-toolbar { align-items: flex-start; flex-direction: column; }
+      .schedule-tools { width: 100%; justify-content: space-between; }
+      .schedule-file-actions .compact-button { padding-inline: 8px; }
       .option-switcher select { min-width: 105px; max-width: 130px; }
       .schedule-footer { grid-template-columns: 1fr 1fr; }
       .workspace { min-width: 0; }
