@@ -5,22 +5,15 @@
   } = globalThis.FEUScheduler.data;
   const {
     sectionRisk,
-    timeWindowFor,
-    meetingAllowed,
-    overlaps,
-    offeringConflicts,
-    activeDaysFor,
-    satisfiesFreeDays,
-    scheduleConflicts,
-    hardValid,
+    offeringKey,
+    offeringStatus,
+    validateManualSelection,
+    manualOptionAvailability,
     calculateMetrics,
-    validReplacement,
     compatibleAlternatives,
     attachFallbacks,
     enumerateSchedules,
-    analyzeOneFreeDay,
     analyzeFreeDayFlexibility,
-    scheduleTimeSignature,
     diversifySchedules
   } = globalThis.FEUScheduler.solver;
 
@@ -30,7 +23,7 @@
 
       function defaultPreferences() {
         return {
-          schemaVersion: 2,
+          schemaVersion: 3,
           freeDays: [],
           timeMode: "grouped",
           groupedTimes: {
@@ -42,10 +35,9 @@
             { start: day === "Tuesday" || day === "Friday" ? 9 : 11, end: 19 }
           ])),
           risks: { TN45: 9, TN48: 9 },
-          statuses: Object.fromEntries(SECTIONS.map(section => [
-            section,
-            "available"
-          ])),
+          statuses: Object.fromEntries(SUBJECTS.flatMap(subject =>
+            offerings[subject.code].map(option => [offeringKey(subject.code, option.section), "available"])
+          )),
           locks: {},
           collapsed: {},
           panelHeights: {},
@@ -59,9 +51,12 @@
         ranked: [],
         selectedIndex: 0,
         evaluatedCount: 0,
-        draftSwap: null,
+        activeBoardSubject: null,
+        manualDraft: null,
+        manualOpenSubject: null,
         history: [],
-        dirty: false
+        dirty: false,
+        generationAttempted: false
       };
 
       const ui = {
@@ -74,8 +69,14 @@
         undoButton: document.getElementById("undoButton"),
         resetButton: document.getElementById("resetButton"),
         generateButton: document.getElementById("generateButton"),
+        generateControl: document.getElementById("generateControl"),
+        generateMenuButton: document.getElementById("generateMenuButton"),
+        generatePopover: document.getElementById("generatePopover"),
+        shuffleRemainingButton: document.getElementById("shuffleRemainingButton"),
+        applyPreferencesButton: document.getElementById("applyPreferencesButton"),
         generationStatus: document.getElementById("generationStatus"),
         calendarShell: document.getElementById("calendarShell"),
+        boardEditor: document.getElementById("boardEditor"),
         scheduleMetrics: document.getElementById("scheduleMetrics"),
         scheduleTitle: document.getElementById("scheduleTitle"),
         scheduleSubtitle: document.getElementById("scheduleSubtitle"),
@@ -88,13 +89,11 @@
         dayOffAdvisor: document.getElementById("dayOffAdvisor"),
         groupedTimes: document.getElementById("groupedTimes"),
         dailyTimes: document.getElementById("dailyTimes"),
-        subjectControls: document.getElementById("subjectControls"),
-        sectionStatuses: document.getElementById("sectionStatuses"),
+        manualBuilder: document.getElementById("manualBuilder"),
         guidanceContent: document.getElementById("guidanceContent"),
-        tn45Risk: document.getElementById("tn45Risk"),
-        tn48Risk: document.getElementById("tn48Risk"),
-        tn45RiskValue: document.getElementById("tn45RiskValue"),
-        tn48RiskValue: document.getElementById("tn48RiskValue"),
+        riskControls: document.getElementById("riskControls"),
+        riskBlockSelect: document.getElementById("riskBlockSelect"),
+        addRiskBlock: document.getElementById("addRiskBlock"),
         toastStack: document.getElementById("toastStack")
       };
 
@@ -135,6 +134,64 @@
           : {};
       }
 
+      function selectionSignature(candidate) {
+        return candidate
+          ? SUBJECTS.map(subject =>
+              candidate.selection.find(item => item.subject === subject.code)?.section || ""
+            ).join("|")
+          : "";
+      }
+
+      function draftCandidate(selectionMap, forceInvalid = false) {
+        const result = validateManualSelection(selectionMap || {}, appState.prefs);
+        if (!result.selection.length) return null;
+        const invalid = forceInvalid || result.issues.length > 0;
+        if (result.complete) {
+          return attachFallbacks({
+            selection: result.selection,
+            custom: true,
+            invalid
+          }, appState.prefs);
+        }
+        const selection = result.selection;
+        return {
+          selection,
+          custom: true,
+          partial: true,
+          invalid,
+          metrics: calculateMetrics(selection, appState.prefs),
+          fallbackMap: Object.fromEntries(selection.map(item => [item.subject, []])),
+          totalBackups: 0,
+          minBackups: 0,
+          maxBackups: 0,
+          score: 0
+        };
+      }
+
+      function syncCandidateFromDraft(selectionMap = appState.manualDraft, forceInvalid = false) {
+        appState.manualDraft = { ...(selectionMap || {}) };
+        const candidate = draftCandidate(appState.manualDraft, forceInvalid);
+        appState.ranked = candidate ? [candidate] : [];
+        appState.selectedIndex = 0;
+        return candidate;
+      }
+
+      function updateGenerateActions() {
+        const candidate = currentCandidate();
+        const lockCount = Object.keys(appState.prefs.locks).length;
+        const remaining = Math.max(0, SUBJECTS.length - lockCount);
+        ui.generateButton.textContent = candidate?.partial || lockCount
+          ? "Fill remaining"
+          : candidate
+            ? "Regenerate"
+            : "Generate";
+        ui.generateButton.title = lockCount
+          ? `Keep ${lockCount} locked manual choice${lockCount === 1 ? "" : "s"} and fill the rest`
+          : "Create a complete schedule using the active constraints";
+        ui.shuffleRemainingButton.disabled = !candidate || remaining === 0;
+        ui.applyPreferencesButton.disabled = !appState.dirty;
+      }
+
       function loadPreferences() {
         try {
           const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
@@ -157,13 +214,23 @@
               day,
               { ...defaults.dailyTimes[day], ...(saved.dailyTimes?.[day] || {}) }
             ])),
-            risks: { ...defaults.risks, ...(saved.risks || {}) },
-            statuses: Object.fromEntries(SECTIONS.map(section => [
-              section,
-              ["available", "avoid", "full"].includes(savedStatuses[section])
-                ? savedStatuses[section]
-                : defaults.statuses[section]
-            ])),
+            risks: saved.schemaVersion >= 3 && saved.risks
+              ? saved.risks
+              : { ...defaults.risks, ...(saved.risks || {}) },
+            statuses: Object.fromEntries(SUBJECTS.flatMap(subject =>
+              offerings[subject.code].map(option => {
+                const key = offeringKey(subject.code, option.section);
+                const savedStatus = saved.schemaVersion >= 3
+                  ? savedStatuses[key]
+                  : savedStatuses[option.section];
+                return [
+                  key,
+                  ["available", "avoid", "full"].includes(savedStatus)
+                    ? savedStatus
+                    : defaults.statuses[key]
+                ];
+              })
+            )),
             locks: saved.locks || {},
             collapsed: saved.collapsed || {},
             panelHeights: saved.panelHeights || {},
@@ -271,11 +338,14 @@
         setTimeout(() => item.remove(), 2600);
       }
 
-      function markDirty(message = "Preferences changed. Generate to refresh the ranking.") {
+      function markDirty(message = "Changes are pending. Apply keeps this schedule; Fill or Shuffle changes only unlocked subjects.") {
         appState.dirty = true;
         ui.generationStatus.textContent = message;
         updateFreshness();
+        updateGenerateActions();
         renderPreferenceSummary();
+        renderManualBuilder();
+        renderBoardEditor(currentCandidate());
         savePreferences();
       }
 
@@ -283,23 +353,30 @@
         const freeDays = appState.prefs.freeDays.length
           ? appState.prefs.freeDays.map(day => day.slice(0, 3)).join(" + ")
           : "Auto · fewest class days";
-        const locks = Object.keys(appState.prefs.locks).length;
-        const full = SECTIONS.filter(section => appState.prefs.statuses[section] === "full").length;
-        const avoid = SECTIONS.filter(section => appState.prefs.statuses[section] === "avoid").length;
+        const lockLabels = Object.entries(appState.prefs.locks).map(([subject, section]) => `${subject} ${section}`);
+        const fullLabels = Object.entries(appState.prefs.statuses)
+          .filter(([, status]) => status === "full")
+          .map(([key]) => key.replace("|", " "));
+        const avoidLabels = Object.entries(appState.prefs.statuses)
+          .filter(([, status]) => status === "avoid")
+          .map(([key]) => key.replace("|", " "));
+        const riskLabels = Object.entries(appState.prefs.risks).map(([section, risk]) => `${section} (${risk})`);
         ui.preferenceSummary.innerHTML = `
           <div class="info-chip"><span>Protected days</span><strong title="${safeText(freeDays)}">${safeText(freeDays)}</strong></div>
           <div class="info-chip"><span>Time windows</span><strong>${appState.prefs.timeMode === "daily" ? "Per weekday" : "Grouped days"}</strong></div>
-          <div class="info-chip"><span>Locked subjects</span><strong>${locks || "None"}</strong></div>
-          <div class="info-chip"><span>Section rules</span><strong>${avoid} avoid · ${full} full</strong></div>`;
+          <div class="info-chip"><span>Locked subjects</span><strong title="${safeText(lockLabels.join(", "))}">${lockLabels.length ? safeText(lockLabels.join(", ")) : "None"}</strong></div>
+          <div class="info-chip"><span>Full offerings</span><strong title="${safeText(fullLabels.join(", "))}">${fullLabels.length ? safeText(fullLabels.join(", ")) : "None"}</strong></div>
+          <div class="info-chip"><span>Avoid offerings</span><strong title="${safeText(avoidLabels.join(", "))}">${avoidLabels.length ? safeText(avoidLabels.join(", ")) : "None"}</strong></div>
+          <div class="info-chip"><span>Demand risk</span><strong title="${safeText(riskLabels.join(", "))}">${riskLabels.length ? safeText(riskLabels.join(", ")) : "None"}</strong></div>`;
         renderDayOffAdvisor();
       }
 
       let dayAdvisorCacheKey = "";
       let dayAdvisorCache = [];
       function renderDayOffAdvisor() {
-        const hardStatus = Object.fromEntries(SECTIONS.map(section => [
-          section,
-          appState.prefs.statuses[section] === "full" ? "full" : "usable"
+        const hardStatus = Object.fromEntries(Object.entries(appState.prefs.statuses).map(([key, status]) => [
+          key,
+          status === "full" ? "full" : "usable"
         ]));
         const cacheKey = JSON.stringify({
           timeMode: appState.prefs.timeMode,
@@ -335,27 +412,41 @@
       }
 
       function updateFreshness() {
-        const stale = appState.dirty && Boolean(currentCandidate());
-        ui.resultFreshness.dataset.state = stale ? "stale" : "current";
-        ui.resultFreshness.textContent = stale ? "Needs generate" : "Current";
+        const candidate = currentCandidate();
+        const stale = appState.dirty && Boolean(candidate);
+        const invalid = Boolean(candidate?.invalid);
+        const freshnessState = !candidate ? "empty" : invalid ? "conflict" : stale ? "stale" : "current";
+        ui.resultFreshness.dataset.state = freshnessState;
+        ui.resultFreshness.textContent = {
+          empty: "Empty",
+          conflict: "Conflicts",
+          stale: "Pending",
+          current: "Current"
+        }[freshnessState];
         ui.calendarShell.classList.toggle("stale", stale);
+        ui.calendarShell.dataset.notice = invalid
+          ? "This timetable is preserved, but it conflicts with one or more applied constraints."
+          : "Changes are pending. Apply keeps these sections; Fill or Shuffle may change unlocked subjects.";
         const noNavigation = appState.ranked.length < 2 || stale;
         [ui.previousOption, ui.nextOption].forEach(button => {
           button.disabled = noNavigation;
         });
-        ui.scheduleOption.disabled = !currentCandidate() || stale;
+        ui.scheduleOption.disabled = !candidate || stale;
+        updateGenerateActions();
       }
 
       function activeConstraintDetails() {
         const protectedDays = appState.prefs.freeDays.length
           ? appState.prefs.freeDays.join(", ")
           : "Auto: minimize total class days";
-        const fullSections = SECTIONS.filter(section => appState.prefs.statuses[section] === "full");
+        const fullOfferings = Object.entries(appState.prefs.statuses)
+          .filter(([, status]) => status === "full")
+          .map(([key]) => key.replace("|", " "));
         const locks = Object.entries(appState.prefs.locks).map(([subject, section]) => `${subject} → ${section}`);
         return [
           `Protected days: ${protectedDays}`,
           `Time mode: ${appState.prefs.timeMode === "daily" ? "per weekday" : "grouped"}`,
-          `Full sections: ${fullSections.length ? fullSections.join(", ") : "none"}`,
+          `Full offerings: ${fullOfferings.length ? fullOfferings.join(", ") : "none"}`,
           `Locks: ${locks.length ? locks.join(", ") : "none"}`
         ];
       }
@@ -363,8 +454,6 @@
       function createCalendar(candidate) {
         const bySubject = Object.fromEntries(candidate.selection.map(item => [item.subject, item]));
         const active = new Set(candidate.metrics.activeDays);
-        const draft = appState.draftSwap;
-        const draftAlternative = draft?.alternatives[draft.index];
         let html = '<div class="calendar" aria-label="Weekly timetable for the selected schedule">';
         html += '<div class="calendar-corner"></div>';
         DAYS.forEach((day, index) => {
@@ -384,8 +473,10 @@
           const rowEnd = meeting.end - 5;
           return `
             <button class="class-block ${subject.key} ${extraClass}" type="button"
-              data-subject="${subject.code}" style="grid-column:${col};grid-row:${rowStart}/${rowEnd}"
-              title="${safeText(subject.short)} · ${offering.section} · Click to switch">
+              data-subject="${subject.code}" data-section="${offering.section}"
+              style="grid-column:${col};grid-row:${rowStart}/${rowEnd}"
+              aria-label="${safeText(subject.short)} ${offering.section}, ${safeText(displayMeeting(meeting))}. Click to customize."
+              title="Click to customize ${safeText(subject.short)}">
               <strong>${safeText(subject.short)}</strong>
               <span>${safeText(offering.section)} · ${displayHour(meeting.start).replace(":00 "," ")}–${displayHour(meeting.end).replace(":00 "," ")}</span>
               <span class="class-meta">${safeText(meeting.room)}</span>
@@ -394,26 +485,27 @@
 
         for (const subject of SUBJECTS) {
           const selected = bySubject[subject.code];
-          const isDraftSubject = draft?.subject === subject.code;
+          if (!selected) continue;
           for (const meeting of selected.meetings) {
-            const classes = [
-              appState.prefs.locks[subject.code] ? "locked" : "",
-              isDraftSubject ? "removing" : ""
-            ].join(" ");
-            html += meetingBlock(subject, selected, meeting, classes);
-          }
-          if (isDraftSubject && draftAlternative) {
-            for (const meeting of draftAlternative.meetings) {
-              html += meetingBlock(subject, draftAlternative, meeting, "draft");
-            }
+            html += meetingBlock(subject, selected, meeting, appState.prefs.locks[subject.code] ? "locked" : "");
           }
         }
-        return `${html}</div>`;
+        return `<div class="board-hover-card" id="boardHoverCard" hidden></div>${html}</div>`;
       }
 
       function renderMetrics(candidate) {
         if (!candidate) {
           ui.scheduleMetrics.innerHTML = "";
+          return;
+        }
+        if (candidate.partial) {
+          const remaining = SUBJECTS.length - candidate.selection.length;
+          const freeDays = candidate.metrics.freeAll.join(", ") || "Not known yet";
+          ui.scheduleMetrics.innerHTML = `
+            <div class="mini-metric"><span>Manual choices</span><strong>${candidate.selection.length} of ${SUBJECTS.length}</strong></div>
+            <div class="mini-metric"><span>Still needed</span><strong>${remaining} subject${remaining === 1 ? "" : "s"}</strong></div>
+            <div class="mini-metric"><span>Current free days</span><strong title="${safeText(freeDays)}">${safeText(freeDays)}</strong></div>
+            <div class="mini-metric"><span>Locked</span><strong>${Object.keys(appState.prefs.locks).length}</strong></div>`;
           return;
         }
         const freeDays = candidate.metrics.freeAll.join(", ");
@@ -437,7 +529,16 @@
 
       function renderGuidance(candidate) {
         if (!candidate) {
-          ui.guidanceContent.innerHTML = '<div class="insight-item"><strong>No guidance yet</strong><span>Relax a hard constraint and generate again.</span></div>';
+          ui.guidanceContent.innerHTML = '<div class="insight-item"><strong>No schedule yet</strong><span>Choose sections manually or press Generate to build a complete timetable.</span></div>';
+          return;
+        }
+        if (candidate.partial) {
+          const remaining = SUBJECTS.length - candidate.selection.length;
+          ui.guidanceContent.innerHTML = `
+            <div class="insight-item">
+              <strong>${remaining} subject${remaining === 1 ? "" : "s"} still needed</strong>
+              <span>Your manual choices are locked. Press Fill remaining to complete the timetable without replacing them.</span>
+            </div>`;
           return;
         }
         const rankingNote = `
@@ -467,9 +568,9 @@
         const candidate = currentCandidate();
         ui.scheduleOption.innerHTML = appState.ranked.length
           ? appState.ranked.map((item, index) =>
-              `<option value="${index}" ${index === appState.selectedIndex ? "selected" : ""}>${item.custom ? "Custom" : `Option ${index + 1}`} · ${item.metrics.freeAll.length} free days</option>`
+              `<option value="${index}" ${index === appState.selectedIndex ? "selected" : ""}>${item.partial ? `Manual · ${item.selection.length}/${SUBJECTS.length}` : item.custom ? "Custom" : `Option ${index + 1}`} · ${item.metrics.freeAll.length} free days</option>`
             ).join("")
-          : '<option>No valid options</option>';
+          : '<option>No schedule yet</option>';
         const noNavigation = appState.ranked.length < 2;
         [ui.previousOption, ui.nextOption].forEach(button => {
           button.disabled = noNavigation;
@@ -477,72 +578,220 @@
         ui.scheduleOption.disabled = !candidate || appState.dirty;
       }
 
-      function renderSubjectControls(candidate) {
-        if (!candidate) {
-          ui.subjectControls.innerHTML = '<p class="setting-help">No valid subject mix is available.</p>';
+      function availabilityLabel(state) {
+        return {
+          full: "Full",
+          conflict: "Conflict",
+          locked: "Locked",
+          constraint: "Constraint",
+          avoid: "Avoid",
+          available: "Available"
+        }[state] || "Unavailable";
+      }
+
+      function availabilityReason(availability) {
+        if (availability.reasons.length) {
+          return availability.reasons.map(issue => issue.message).join(" ");
+        }
+        return availability.state === "avoid"
+          ? "Selectable, but marked Avoid and not recommended as a first choice."
+          : "Selectable under every active constraint.";
+      }
+
+      function renderBoardEditor(candidate) {
+        const subjectCode = appState.activeBoardSubject;
+        const subject = SUBJECTS.find(item => item.code === subjectCode);
+        const selected = candidate?.selection.find(item => item.subject === subjectCode);
+        if (!subject || !selected) {
+          ui.boardEditor.hidden = true;
+          ui.boardEditor.innerHTML = "";
           return;
         }
-        const bySubject = Object.fromEntries(candidate.selection.map(item => [item.subject, item]));
-        ui.subjectControls.innerHTML = SUBJECTS.map(subject => {
-          const selected = bySubject[subject.code];
-          const locked = appState.prefs.locks[subject.code] === selected.section;
-          const alternatives = compatibleAlternatives(candidate, subject.code, appState.prefs);
-          const draft = appState.draftSwap?.subject === subject.code ? appState.draftSwap : null;
-          const draftAlternative = draft?.alternatives[draft.index];
-          const optionSections = [selected, ...alternatives];
+
+        const locked = appState.prefs.locks[subjectCode] === selected.section;
+        const alternatives = compatibleAlternatives(candidate, subjectCode, appState.prefs);
+        const status = offeringStatus(appState.prefs, subjectCode, selected.section);
+        const selectionMap = currentSelectionMap(candidate);
+        const blockedChoices = offerings[subjectCode]
+          .filter(option => option.section !== selected.section)
+          .map(option => ({
+            option,
+            availability: manualOptionAvailability(selectionMap, subjectCode, option.section, appState.prefs)
+          }))
+          .filter(item => !item.availability.allowed);
+        ui.boardEditor.hidden = false;
+        ui.boardEditor.innerHTML = `
+          <div class="board-editor-head">
+            <div class="board-editor-title">
+              <span class="subject-dot ${subject.key}"></span>
+              <div><strong>${safeText(subject.short)}</strong><span>${subject.code} · editing on the schedule</span></div>
+            </div>
+            <button class="mini-icon" type="button" data-board-action="close" aria-label="Close class editor">×</button>
+          </div>
+          <div class="board-editor-current">
+            <strong>${selected.section}</strong>
+            ${selected.meetings.map(meeting => safeText(`${displayMeeting(meeting)} · ${meeting.room}`)).join("<br>")}
+          </div>
+          <div class="section-picker">
+            <button class="mini-icon" type="button" data-board-action="previous" ${locked || !alternatives.length ? "disabled" : ""}>←</button>
+            <select data-board-action="choose" ${locked ? "disabled" : ""} aria-label="Section for ${subject.code}">
+              ${[selected, ...alternatives].map(option => `<option value="${option.section}" ${selected.section === option.section ? "selected" : ""}>${option.section} · ${option.meetings.map(displayMeeting).join(", ")}</option>`).join("")}
+            </select>
+            <button class="mini-icon" type="button" data-board-action="next" ${locked || !alternatives.length ? "disabled" : ""}>→</button>
+          </div>
+          <div class="board-editor-actions">
+            <button class="compact-button" type="button" data-board-action="lock">${locked ? "Unlock" : "Lock"}</button>
+            <button class="compact-button" type="button" data-board-action="avoid">${status === "avoid" ? "Make available" : "Avoid"}</button>
+            <button class="compact-button" type="button" data-board-action="full">Mark Full</button>
+          </div>
+          ${blockedChoices.length ? `
+            <div class="board-blocked-list">
+              <strong>Unavailable sections</strong>
+              ${blockedChoices.map(item => `
+                <span data-state="${item.availability.state}" title="${safeText(availabilityReason(item.availability))}">
+                  ${item.option.section} · ${availabilityLabel(item.availability.state)}
+                </span>`).join("")}
+            </div>` : ""}
+          <p class="board-editor-note">${alternatives.length} compatible one-subject swap${alternatives.length === 1 ? "" : "s"}. Changes appear immediately. Avoid and Full apply only to ${subjectCode} ${selected.section}.</p>`;
+      }
+
+      function renderManualBuilder(candidate = currentCandidate()) {
+        if (appState.manualDraft === null) {
+          appState.manualDraft = currentSelectionMap(candidate);
+        }
+        const result = validateManualSelection(appState.manualDraft, appState.prefs);
+        const groupNames = {
+          schedule: "Schedule conflict",
+          section: "Section rule",
+          time: "Allowed time",
+          day: "Protected day"
+        };
+        const issueMarkup = [
+          ...(result.missing.length ? [`Missing: ${result.missing.join(", ")}.`] : []),
+          ...result.issues.map(issue => `${groupNames[issue.group] || "Constraint"}: ${issue.message}`)
+        ];
+        const statusClass = result.valid ? "valid" : result.issues.length ? "invalid" : "incomplete";
+        const heading = result.valid
+          ? "Current schedule is valid"
+          : `${result.missing.length ? `${result.missing.length} subject${result.missing.length === 1 ? "" : "s"} needed` : "All subjects selected"}${result.issues.length ? ` · ${result.issues.length} blocked rule${result.issues.length === 1 ? "" : "s"}` : ""}`;
+
+        ui.manualBuilder.innerHTML = SUBJECTS.map(subject => {
+          const selectedSection = appState.manualDraft[subject.code] || "";
+          const selectedOffering = offerings[subject.code].find(option => option.section === selectedSection);
+          const open = appState.manualOpenSubject === subject.code;
+          const subjectIssues = result.issues.filter(issue => issue.subjects.includes(subject.code));
+          const locked = Boolean(appState.prefs.locks[subject.code]);
           return `
-            <div class="subject-control" data-subject-card="${subject.code}">
-              <div class="subject-top">
-                <div class="subject-identity">
+            <section class="manual-subject ${subjectIssues.length ? "has-issue" : ""}">
+              <div class="manual-subject-head">
+                <button class="manual-subject-toggle" type="button" data-manual-toggle="${subject.code}" aria-expanded="${open}">
                   <span class="subject-dot ${subject.key}"></span>
-                  <div><strong>${safeText(subject.short)}</strong><span>${subject.code} · ${alternatives.length} compatible swaps</span></div>
-                </div>
-                <div class="subject-actions">
-                  <button class="mini-icon ${locked ? "active" : ""}" type="button" data-action="lock" data-subject="${subject.code}" title="${locked ? "Unlock" : "Lock"} this subject">${locked ? "▣" : "▢"}</button>
-                  <button class="mini-icon danger" type="button" data-action="remove" data-subject="${subject.code}" title="Preview a replacement" ${locked || !alternatives.length ? "disabled" : ""}>×</button>
-                </div>
+                  <span class="manual-subject-name"><strong>${safeText(subject.short)}</strong><small>${subject.code}</small></span>
+                  <span class="manual-subject-selection">
+                    <strong>${selectedOffering ? selectedOffering.section : "Not selected"}</strong>
+                    <small>${subjectIssues.length ? `${subjectIssues.length} issue${subjectIssues.length === 1 ? "" : "s"}` : selectedOffering ? "Fits current rules" : "Choose a section"}</small>
+                  </span>
+                  <span class="manual-chevron">⌄</span>
+                </button>
+                <button class="manual-lock ${locked ? "active" : ""}" type="button" data-manual-lock="${subject.code}"
+                  title="${locked ? `Unlock ${subject.code}` : `Lock ${subject.code} to ${selectedSection || "its selected section"}`}"
+                  ${selectedOffering ? "" : "disabled"}>${locked ? "▣" : "▢"}</button>
               </div>
-              <div class="section-picker">
-                <button class="mini-icon" type="button" data-action="previous-section" data-subject="${subject.code}" ${locked || !alternatives.length ? "disabled" : ""}>←</button>
-                <select data-action="choose-section" data-subject="${subject.code}" ${locked ? "disabled" : ""}>
-                  ${optionSections.map(option => `<option value="${option.section}" ${draftAlternative?.section === option.section || (!draftAlternative && selected.section === option.section) ? "selected" : ""}>${option.section} · ${option.meetings.map(displayMeeting).join(", ")}</option>`).join("")}
-                </select>
-                <button class="mini-icon" type="button" data-action="next-section" data-subject="${subject.code}" ${locked || !alternatives.length ? "disabled" : ""}>→</button>
-              </div>
-              ${draft ? `
-                <div class="draft-actions">
-                  <button class="compact-button" type="button" data-action="cancel-swap" data-subject="${subject.code}">Cancel</button>
-                  <button class="compact-button" type="button" data-action="confirm-swap" data-subject="${subject.code}">✓ Use ${draftAlternative.section}</button>
+              ${open ? `
+                <div class="manual-options" aria-label="${subject.code} section choices">
+                  ${offerings[subject.code].map(option => {
+                    const availability = manualOptionAvailability(appState.manualDraft, subject.code, option.section, appState.prefs);
+                    const selected = selectedSection === option.section;
+                    const status = offeringStatus(appState.prefs, subject.code, option.section);
+                    const reason = availabilityReason(availability);
+                    return `
+                      <div class="manual-option-shell ${selected ? "selected" : ""}" data-state="${availability.state}">
+                        <button class="manual-option" type="button"
+                          data-manual-subject="${subject.code}" data-manual-section="${option.section}"
+                          aria-pressed="${selected}" title="${safeText(reason)}"
+                          ${!availability.allowed || selected ? "disabled" : ""}>
+                          <span><strong>${option.section}</strong><em>${selected ? "Selected" : availabilityLabel(availability.state)}</em></span>
+                          <small>${safeText(option.meetings.map(displayMeeting).join(" · "))}</small>
+                          <small class="manual-option-reason">${safeText(reason)}</small>
+                        </button>
+                        <label class="offering-status-control">
+                          <span>${subject.code} ${option.section}</span>
+                          <select data-offering-status="${subject.code}" data-section="${option.section}" aria-label="${subject.code} ${option.section} availability">
+                            ${[["available", "Available"], ["avoid", "Avoid"], ["full", "Full"]].map(([value, label]) =>
+                              `<option value="${value}" ${status === value ? "selected" : ""}>${label}</option>`
+                            ).join("")}
+                          </select>
+                        </label>
+                      </div>`;
+                  }).join("")}
                 </div>` : ""}
-            </div>`;
-        }).join("");
+            </section>`;
+        }).join("") + `
+          <div class="manual-validation ${statusClass}" role="status">
+            <strong>${safeText(heading)}</strong>
+            ${result.valid
+              ? "<span>Every selected offering fits the protected days, allowed times, availability, locks, and each other.</span>"
+              : `<ul>${issueMarkup.slice(0, 8).map(issue => `<li>${safeText(issue)}</li>`).join("")}${issueMarkup.length > 8 ? `<li>${issueMarkup.length - 8} more issue(s)</li>` : ""}</ul>`}
+          </div>`;
       }
 
       function renderApp() {
         const candidate = currentCandidate();
         renderOptionControls();
         renderMetrics(candidate);
-        renderSubjectControls(candidate);
         renderGuidance(candidate);
+        renderManualBuilder(candidate);
 
         if (!candidate) {
-          ui.scheduleTitle.textContent = "No complete schedule found";
-          ui.scheduleSubtitle.textContent = "The active hard constraints cannot all be satisfied.";
-          ui.calendarShell.innerHTML = `
-            <div class="empty-stage"><div>
-              <h2>No schedule matches every active rule</h2>
-              <p>Try unchecking a free day, widening a time window, unlocking a subject, or changing a Full section to Available.</p>
-              <div class="insight-list" style="margin-top:14px;text-align:left">
-                ${activeConstraintDetails().map(detail => `<div class="insight-item"><span>${safeText(detail)}</span></div>`).join("")}
-              </div>
-            </div></div>`;
+          if (appState.generationAttempted) {
+            ui.scheduleTitle.textContent = "No complete schedule found";
+            ui.scheduleSubtitle.textContent = "The active hard constraints cannot all be satisfied.";
+            ui.calendarShell.innerHTML = `
+              <div class="empty-stage"><div>
+                <span class="empty-eyebrow">No valid result</span>
+                <h2>No schedule matches every active rule</h2>
+                <p>Try unchecking a free day, widening a time window, unlocking a subject, or changing a Full section to Available.</p>
+                <div class="insight-list" style="margin-top:14px;text-align:left">
+                  ${activeConstraintDetails().map(detail => `<div class="insight-item"><span>${safeText(detail)}</span></div>`).join("")}
+                </div>
+              </div></div>`;
+          } else {
+            ui.scheduleTitle.textContent = "Build your schedule";
+            ui.scheduleSubtitle.textContent = "Start manually or generate a complete timetable.";
+            ui.calendarShell.innerHTML = `
+              <div class="empty-stage"><div>
+                <span class="empty-eyebrow">Start empty</span>
+                <h2>Choose your path</h2>
+                <p>Manual choices appear immediately and lock automatically. Generate starts from the active constraints and fills every subject.</p>
+                <div class="empty-paths">
+                  <button class="empty-path" type="button" data-empty-action="manual">
+                    <strong>Choose manually</strong>
+                    <span>Open Make a schedule and pick sections yourself</span>
+                  </button>
+                  <button class="empty-path primary" type="button" data-empty-action="generate">
+                    <strong>Generate schedule</strong>
+                    <span>Build a complete valid timetable automatically</span>
+                  </button>
+                </div>
+              </div></div>`;
+          }
+          renderBoardEditor(null);
           updateFreshness();
           return;
         }
 
-        ui.scheduleTitle.textContent = appState.draftSwap ? "Previewing a section replacement" : "Best mix-and-match timetable";
-        ui.scheduleSubtitle.textContent = `${candidate.custom ? "Custom option" : `Option ${appState.selectedIndex + 1} of ${appState.ranked.length}`} · ${appState.evaluatedCount.toLocaleString()} conflict-free combinations evaluated`;
+        ui.scheduleTitle.textContent = candidate.partial
+          ? "Manual schedule in progress"
+          : candidate.custom
+            ? "Custom timetable"
+            : "Best mix-and-match timetable";
+        ui.scheduleSubtitle.textContent = candidate.partial
+          ? `${candidate.selection.length} of ${SUBJECTS.length} subjects selected · manual choices are locked`
+          : candidate.custom
+            ? `Custom schedule · live-validated against every active rule · ${candidate.totalBackups} compatible fallback choices`
+          : `Option ${appState.selectedIndex + 1} of ${appState.ranked.length} · ${appState.evaluatedCount.toLocaleString()} conflict-free combinations evaluated`;
         ui.calendarShell.innerHTML = createCalendar(candidate);
+        renderBoardEditor(candidate);
         updateFreshness();
       }
 
@@ -574,108 +823,131 @@
         ui.dailyTimes.hidden = appState.prefs.timeMode !== "daily";
       }
 
-      function buildSectionStatuses() {
-        ui.sectionStatuses.innerHTML = SECTIONS.map(section => `
-          <div class="status-row">
-            <strong>${section}</strong>
-            <div class="status-segment">
-              ${[
-                ["available", "Available"],
-                ["avoid", "Avoid"],
-                ["full", "Full"]
-              ].map(([status, label]) => `
-                <button class="status-button ${appState.prefs.statuses[section] === status ? "active" : ""}"
-                  type="button" data-section="${section}" data-status="${status}">${label}</button>`).join("")}
-            </div>
-          </div>`).join("");
+      function buildRiskControls() {
+        const activeRisks = Object.entries(appState.prefs.risks)
+          .filter(([section]) => SECTIONS.includes(section))
+          .sort(([a], [b]) => a.localeCompare(b));
+        ui.riskControls.innerHTML = activeRisks.length
+          ? activeRisks.map(([section, risk]) => `
+              <div class="risk-row">
+                <div class="setting-label"><label for="risk-${section}">${section} demand risk</label><span data-risk-value="${section}">${risk}</span></div>
+                <div class="risk-input-row">
+                  <input id="risk-${section}" type="range" min="1" max="10" value="${risk}" data-risk-input="${section}">
+                  <button class="mini-icon danger" type="button" data-remove-risk="${section}" aria-label="Remove ${section} demand risk">×</button>
+                </div>
+              </div>`).join("")
+          : '<div class="insight-item"><span>No demand-risk blocks. Generate will treat every block normally.</span></div>';
+        const available = SECTIONS.filter(section => !Object.prototype.hasOwnProperty.call(appState.prefs.risks, section));
+        ui.riskBlockSelect.innerHTML = available.length
+          ? available.map(section => `<option value="${section}">${section}</option>`).join("")
+          : '<option value="">All blocks added</option>';
+        ui.riskBlockSelect.disabled = !available.length;
+        ui.addRiskBlock.disabled = !available.length;
       }
 
       function syncPreferenceControls() {
         document.querySelectorAll("#freeDayChecks input").forEach(input => {
           input.checked = appState.prefs.freeDays.includes(input.value);
         });
-        ui.tn45Risk.value = appState.prefs.risks.TN45;
-        ui.tn48Risk.value = appState.prefs.risks.TN48;
-        ui.tn45RiskValue.textContent = appState.prefs.risks.TN45;
-        ui.tn48RiskValue.textContent = appState.prefs.risks.TN48;
         buildTimeControls();
-        buildSectionStatuses();
+        buildRiskControls();
         renderPreferenceSummary();
       }
 
-      function startSwap(subjectCode, section = null) {
-        if (appState.dirty) {
-          showToast("Generate first so replacements match the changed settings.");
-          return;
-        }
+      function cycleBoardChoice(subjectCode, direction) {
         const candidate = currentCandidate();
-        if (!candidate || appState.prefs.locks[subjectCode]) return;
+        const selected = candidate?.selection.find(item => item.subject === subjectCode);
+        if (!candidate || !selected) return;
         const alternatives = compatibleAlternatives(candidate, subjectCode, appState.prefs);
-        if (!alternatives.length) {
-          showToast("No compatible replacement preserves every active rule.");
+        if (!alternatives.length) return;
+        const next = direction < 0 ? alternatives.at(-1) : alternatives[0];
+        applyManualChoice(subjectCode, next.section);
+      }
+
+      function toggleSubjectLock(subjectCode) {
+        const section = appState.manualDraft?.[subjectCode]
+          || currentCandidate()?.selection.find(item => item.subject === subjectCode)?.section;
+        if (!section) {
+          showToast("Select a section before locking this subject.");
           return;
         }
-        let index = section ? alternatives.findIndex(item => item.section === section) : 0;
-        if (index < 0) {
-          const selected = candidate.selection.find(item => item.subject === subjectCode);
-          if (selected?.section === section) {
-            appState.draftSwap = null;
-            renderApp();
-            return;
-          }
-          index = 0;
-        }
-        appState.draftSwap = { subject: subjectCode, alternatives, index };
-        renderApp();
-      }
-
-      function cycleSwap(subjectCode, direction) {
-        if (appState.draftSwap?.subject !== subjectCode) startSwap(subjectCode);
-        const draft = appState.draftSwap;
-        if (!draft || !draft.alternatives.length) return;
-        draft.index = (draft.index + direction + draft.alternatives.length) % draft.alternatives.length;
-        renderApp();
-      }
-
-      function confirmSwap() {
-        const candidate = currentCandidate();
-        const draft = appState.draftSwap;
-        if (!candidate || !draft) return;
-        const alternative = draft.alternatives[draft.index];
-        const selection = candidate.selection.map(item => item.subject === draft.subject ? alternative : item);
-        if (!hardValid(selection, appState.prefs)) {
-          showToast("That replacement is no longer valid under the current settings.");
-          appState.draftSwap = null;
-          renderApp();
+        if (offeringStatus(appState.prefs, subjectCode, section) === "full") {
+          showToast(`${subjectCode} ${section} is Full and cannot be locked.`);
           return;
         }
         pushHistory();
-        appState.ranked[appState.selectedIndex] = attachFallbacks({ selection, custom: true }, appState.prefs);
-        appState.prefs.lastSelection = currentSelectionMap();
-        appState.draftSwap = null;
-        renderApp();
+        if (appState.prefs.locks[subjectCode]) {
+          delete appState.prefs.locks[subjectCode];
+          showToast(`${subjectCode} unlocked.`);
+        } else {
+          appState.prefs.locks[subjectCode] = section;
+          showToast(`${subjectCode} ${section} locked for future generations.`);
+        }
+        ui.generationStatus.textContent = appState.prefs.locks[subjectCode]
+          ? `${subjectCode} will stay fixed during Fill and Shuffle.`
+          : `${subjectCode} may now change during Fill or Shuffle.`;
+        renderPreferenceSummary();
         savePreferences();
-        showToast(`${alternative.section} is now selected. Press Ctrl+Z to undo.`);
+        renderApp();
+      }
+
+      function setOfferingStatus(subjectCode, section, status) {
+        const key = offeringKey(subjectCode, section);
+        if (!section || appState.prefs.statuses[key] === status) return;
+        pushHistory();
+        appState.prefs.statuses[key] = status;
+        let clearedLock = false;
+        if (status === "full" && appState.prefs.locks[subjectCode] === section) {
+          delete appState.prefs.locks[subjectCode];
+          clearedLock = true;
+        }
+        markDirty(`${subjectCode} ${section} marked ${status}.${clearedLock ? " Its conflicting lock was cleared." : ""} Apply keeps the current sections; Fill or Shuffle recalculates unlocked subjects.`);
+        renderApp();
+      }
+
+      function applyManualChoice(subjectCode, section) {
+        const availability = manualOptionAvailability(appState.manualDraft, subjectCode, section, appState.prefs);
+        if (!availability.allowed) {
+          showToast(availabilityReason(availability));
+          return;
+        }
+        const nextDraft = { ...appState.manualDraft, [subjectCode]: section };
+        const result = validateManualSelection(nextDraft, appState.prefs);
+        pushHistory();
+        appState.prefs.locks[subjectCode] = section;
+        syncCandidateFromDraft(nextDraft, result.issues.length > 0);
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        appState.activeBoardSubject = null;
+        appState.prefs.lastSelection = { ...nextDraft };
+        ui.generationStatus.textContent = result.complete
+          ? "Manual schedule complete. Every manual subject is locked."
+          : `${subjectCode} ${section} locked. Fill remaining will preserve it.`;
+        savePreferences();
+        renderApp();
+        showToast(`${subjectCode} ${section} selected and locked. Press Ctrl+Z to undo.`);
       }
 
       function navigateOptions(direction) {
         if (appState.dirty) {
-          showToast("Generate first to refresh the schedule options.");
+          showToast("Apply pending changes before switching schedule options.");
           return;
         }
         if (appState.ranked.length < 2) return;
-        appState.draftSwap = null;
+        appState.activeBoardSubject = null;
         appState.selectedIndex = (appState.selectedIndex + direction + appState.ranked.length) % appState.ranked.length;
         appState.prefs.lastSelection = currentSelectionMap();
         savePreferences();
         renderApp();
       }
 
-      function generateSchedules({ recordHistory = true, preferredSelection = null } = {}) {
-        if (recordHistory && currentCandidate()) pushHistory();
-        appState.draftSwap = null;
+      function generateSchedules({ recordHistory = true, preferredSelection = null, shuffle = false } = {}) {
+        const previousSignature = selectionSignature(currentCandidate());
+        const preservedDraft = { ...(appState.manualDraft || {}) };
+        if (recordHistory && (currentCandidate() || Object.keys(preservedDraft).length)) pushHistory();
         ui.generateButton.disabled = true;
-        ui.generateButton.textContent = "Evaluating combinations…";
+        ui.generateButton.textContent = shuffle ? "Shuffling…" : "Filling…";
+        ui.shuffleRemainingButton.disabled = true;
         ui.generationStatus.textContent = "Checking hard constraints and fallback strength…";
 
         requestAnimationFrame(() => {
@@ -684,15 +956,25 @@
           appState.ranked = diversifySchedules(allCandidates, 8);
           appState.selectedIndex = 0;
 
+          if (shuffle && previousSignature && appState.ranked.length > 1) {
+            const nextIndex = appState.ranked.findIndex(candidate =>
+              selectionSignature(candidate) !== previousSignature
+            );
+            if (nextIndex > 0) {
+              appState.ranked = [
+                ...appState.ranked.slice(nextIndex),
+                ...appState.ranked.slice(0, nextIndex)
+              ];
+            }
+          }
+
           if (preferredSelection && allCandidates.length) {
             const desired = SUBJECTS.map(subject => preferredSelection[subject.code]).join("|");
             const preferredCandidate = allCandidates.find(candidate =>
-              SUBJECTS.map(subject => candidate.selection.find(item => item.subject === subject.code)?.section).join("|") === desired
+              selectionSignature(candidate) === desired
             );
             if (preferredCandidate) {
-              const existingIndex = appState.ranked.findIndex(candidate =>
-                SUBJECTS.map(subject => candidate.selection.find(item => item.subject === subject.code)?.section).join("|") === desired
-              );
+              const existingIndex = appState.ranked.findIndex(candidate => selectionSignature(candidate) === desired);
               if (existingIndex >= 0) {
                 appState.selectedIndex = existingIndex;
               } else {
@@ -703,37 +985,82 @@
           }
 
           appState.dirty = false;
+          appState.generationAttempted = true;
           ui.generateButton.disabled = false;
-          ui.generateButton.textContent = "Generate best schedule";
-          ui.generationStatus.textContent = appState.ranked.length
-            ? `${appState.evaluatedCount.toLocaleString()} valid combinations · ${appState.ranked.length} distinct layouts · ranked for fallback safety first.`
-            : `No valid combination. Review: ${activeConstraintDetails().join(" · ")}.`;
-          appState.prefs.lastSelection = currentSelectionMap();
+          const lockCount = Object.keys(appState.prefs.locks).length;
+          if (appState.ranked.length) {
+            appState.manualDraft = currentSelectionMap();
+            appState.prefs.lastSelection = { ...appState.manualDraft };
+            ui.generationStatus.textContent = shuffle
+              ? `Shuffled unlocked subjects while preserving ${lockCount} locked choice${lockCount === 1 ? "" : "s"}.`
+              : `${appState.evaluatedCount.toLocaleString()} valid combinations · ${lockCount ? `${lockCount} manual lock${lockCount === 1 ? "" : "s"} preserved` : "best complete layout selected"}.`;
+          } else {
+            appState.manualDraft = preservedDraft;
+            appState.prefs.lastSelection = { ...preservedDraft };
+            ui.generationStatus.textContent = `No valid combination. Review: ${activeConstraintDetails().join(" · ")}.`;
+          }
           savePreferences();
+          setGenerateMenu(false);
           renderApp();
         });
+      }
+
+      function applyPendingChanges() {
+        if (!appState.dirty) {
+          showToast("There are no pending changes to apply.");
+          return;
+        }
+        const selection = Object.keys(appState.manualDraft || {}).length
+          ? appState.manualDraft
+          : currentSelectionMap();
+        const result = validateManualSelection(selection, appState.prefs);
+        syncCandidateFromDraft(selection, result.issues.length > 0);
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        appState.prefs.lastSelection = { ...selection };
+        ui.generationStatus.textContent = result.issues.length
+          ? `Changes applied without replacing sections. ${result.issues.length} conflict${result.issues.length === 1 ? "" : "s"} need attention.`
+          : "Changes applied without regenerating or replacing any selected section.";
+        savePreferences();
+        setGenerateMenu(false);
+        renderApp();
+        showToast(result.issues.length ? "Applied; review the highlighted conflicts." : "Changes applied. Schedule choices were preserved.");
       }
 
       function undoLastChange() {
         const previous = appState.history.pop();
         if (!previous) return;
         appState.prefs = previous.prefs;
-        appState.draftSwap = null;
+        appState.activeBoardSubject = null;
+        syncCandidateFromDraft(previous.selected);
+        appState.manualOpenSubject = null;
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        appState.prefs.lastSelection = { ...previous.selected };
         syncPreferenceControls();
         initPanels();
         ui.undoButton.disabled = appState.history.length === 0;
-        generateSchedules({ recordHistory: false, preferredSelection: previous.selected });
+        savePreferences();
+        renderApp();
         showToast("Last change undone.");
       }
 
       function resetPreferences() {
         pushHistory();
         appState.prefs = defaultPreferences();
-        appState.draftSwap = null;
+        appState.activeBoardSubject = null;
+        appState.manualDraft = {};
+        appState.manualOpenSubject = null;
+        appState.ranked = [];
+        appState.selectedIndex = 0;
+        appState.evaluatedCount = 0;
+        appState.dirty = false;
+        appState.generationAttempted = false;
         syncPreferenceControls();
         initPanels();
-        generateSchedules({ recordHistory: false });
-        showToast("Default preferences restored.");
+        savePreferences();
+        renderApp();
+        showToast("Defaults restored. Start manually or generate a new schedule.");
       }
 
       function initPanels() {
@@ -803,8 +1130,8 @@
         pushHistory();
         appState.prefs.freeDays = [day];
         syncPreferenceControls();
-        markDirty(`${day} selected as the protected shared day off. Generate to apply it.`);
-        showToast(`${day} will be kept free after you generate.`);
+        markDirty(`${day} selected as the protected shared day off. Apply keeps current sections; Fill or Shuffle may replace unlocked conflicts.`);
+        showToast(`${day} is pending. Apply it or fill the remaining schedule.`);
       });
 
       function handleTimeChange(event) {
@@ -829,87 +1156,158 @@
       ui.groupedTimes.addEventListener("change", handleTimeChange);
       ui.dailyTimes.addEventListener("change", handleTimeChange);
 
-      ui.sectionStatuses.addEventListener("click", event => {
-        const button = event.target.closest(".status-button");
-        if (!button) return;
-        const section = button.dataset.section;
-        const status = button.dataset.status;
-        if (appState.prefs.statuses[section] === status) return;
-        pushHistory();
-        appState.prefs.statuses[section] = status;
-        let clearedLocks = 0;
-        if (status === "full") {
-          for (const [subject, lockedSection] of Object.entries(appState.prefs.locks)) {
-            if (lockedSection === section) {
-              delete appState.prefs.locks[subject];
-              clearedLocks++;
-            }
-          }
-        }
-        buildSectionStatuses();
-        markDirty(`${section} marked ${status}.${clearedLocks ? ` ${clearedLocks} conflicting lock${clearedLocks === 1 ? " was" : "s were"} cleared.` : ""} Generate to apply it.`);
-      });
-
-      ui.subjectControls.addEventListener("click", event => {
-        const button = event.target.closest("button[data-action]");
-        if (!button) return;
-        const { action, subject } = button.dataset;
-        const candidate = currentCandidate();
-        const selected = candidate?.selection.find(item => item.subject === subject);
-        if (!selected) return;
-        if (appState.dirty) {
-          showToast("Generate first so subject controls use the current settings.");
+      ui.calendarShell.addEventListener("click", event => {
+        const emptyAction = event.target.closest("[data-empty-action]");
+        if (emptyAction?.dataset.emptyAction === "generate") {
+          generateSchedules();
           return;
         }
+        if (emptyAction?.dataset.emptyAction === "manual") {
+          const manualCard = document.querySelector('[data-panel="manual-builder"]');
+          appState.prefs.collapsed["manual-builder"] = false;
+          initPanels();
+          manualCard?.scrollIntoView({ behavior: "smooth", block: "start" });
+          manualCard?.querySelector(".manual-subject-toggle")?.focus();
+          return;
+        }
+        const block = event.target.closest(".class-block");
+        if (!block) return;
+        appState.activeBoardSubject = block.dataset.subject;
+        renderBoardEditor(currentCandidate());
+      });
 
-        if (action === "lock") {
-          pushHistory();
-          if (appState.prefs.locks[subject]) {
-            delete appState.prefs.locks[subject];
-            showToast(`${selected.section} unlocked.`);
-          } else {
-            appState.prefs.locks[subject] = selected.section;
-            showToast(`${selected.section} locked for future generations.`);
-          }
-          renderPreferenceSummary();
-          savePreferences();
+      function showBoardHover(subjectCode) {
+        const candidate = currentCandidate();
+        const subject = SUBJECTS.find(item => item.code === subjectCode);
+        const selected = candidate?.selection.find(item => item.subject === subjectCode);
+        const hoverCard = document.getElementById("boardHoverCard");
+        if (!hoverCard || !subject || !selected) return;
+        const backups = candidate.fallbackMap[subjectCode]?.length || 0;
+        hoverCard.innerHTML = `<strong>${safeText(subject.short)} · ${selected.section}</strong><span>${selected.meetings.map(meeting => safeText(`${displayMeeting(meeting)} · ${meeting.room}`)).join("<br>")}</span><span>${backups} compatible swap${backups === 1 ? "" : "s"} · Click to customize</span>`;
+        hoverCard.hidden = false;
+        ui.calendarShell.querySelectorAll(".class-block").forEach(block => {
+          block.classList.toggle("subject-focused", block.dataset.subject === subjectCode);
+          block.classList.toggle("subject-dimmed", block.dataset.subject !== subjectCode);
+        });
+      }
+
+      function clearBoardHover() {
+        const hoverCard = document.getElementById("boardHoverCard");
+        if (hoverCard) hoverCard.hidden = true;
+        ui.calendarShell.querySelectorAll(".class-block").forEach(block => {
+          block.classList.remove("subject-focused", "subject-dimmed");
+        });
+      }
+
+      ui.calendarShell.addEventListener("pointerover", event => {
+        const block = event.target.closest(".class-block");
+        if (block) showBoardHover(block.dataset.subject);
+      });
+      ui.calendarShell.addEventListener("pointerleave", clearBoardHover);
+      ui.calendarShell.addEventListener("focusin", event => {
+        const block = event.target.closest(".class-block");
+        if (block) showBoardHover(block.dataset.subject);
+      });
+      ui.calendarShell.addEventListener("focusout", event => {
+        if (!ui.calendarShell.contains(event.relatedTarget)) clearBoardHover();
+      });
+
+      ui.boardEditor.addEventListener("click", event => {
+        const button = event.target.closest("button[data-board-action]");
+        if (!button) return;
+        const subject = appState.activeBoardSubject;
+        const selected = currentCandidate()?.selection.find(item => item.subject === subject);
+        if (!subject || !selected) return;
+        const action = button.dataset.boardAction;
+        if (action === "close") {
+          appState.activeBoardSubject = null;
+          renderBoardEditor(null);
           renderApp();
-        } else if (action === "remove") {
-          startSwap(subject);
-        } else if (action === "previous-section") {
-          cycleSwap(subject, -1);
-        } else if (action === "next-section") {
-          cycleSwap(subject, 1);
-        } else if (action === "cancel-swap") {
-          appState.draftSwap = null;
-          renderApp();
-        } else if (action === "confirm-swap") {
-          confirmSwap();
+        } else if (action === "previous") {
+          cycleBoardChoice(subject, -1);
+        } else if (action === "next") {
+          cycleBoardChoice(subject, 1);
+        } else if (action === "lock") {
+          toggleSubjectLock(subject);
+        } else if (action === "avoid") {
+          setOfferingStatus(subject, selected.section, offeringStatus(appState.prefs, subject, selected.section) === "avoid" ? "available" : "avoid");
+        } else if (action === "full") {
+          setOfferingStatus(subject, selected.section, "full");
         }
       });
-
-      ui.subjectControls.addEventListener("change", event => {
-        const select = event.target.closest('select[data-action="choose-section"]');
-        if (select) startSwap(select.dataset.subject, select.value);
+      ui.boardEditor.addEventListener("change", event => {
+        const select = event.target.closest('select[data-board-action="choose"]');
+        if (select) applyManualChoice(appState.activeBoardSubject, select.value);
       });
 
-      ui.calendarShell.addEventListener("click", event => {
-        const block = event.target.closest(".class-block");
-        if (block && !block.classList.contains("draft")) startSwap(block.dataset.subject);
+      ui.manualBuilder.addEventListener("click", event => {
+        const toggle = event.target.closest("button[data-manual-toggle]");
+        if (toggle) {
+          appState.manualOpenSubject = appState.manualOpenSubject === toggle.dataset.manualToggle
+            ? null
+            : toggle.dataset.manualToggle;
+          renderManualBuilder();
+          return;
+        }
+        const option = event.target.closest("button[data-manual-section]");
+        if (option) {
+          appState.manualOpenSubject = option.dataset.manualSubject;
+          applyManualChoice(option.dataset.manualSubject, option.dataset.manualSection);
+          return;
+        }
+        const lock = event.target.closest("button[data-manual-lock]");
+        if (lock) {
+          toggleSubjectLock(lock.dataset.manualLock);
+        }
+      });
+      ui.manualBuilder.addEventListener("change", event => {
+        const select = event.target.closest("select[data-offering-status]");
+        if (!select) return;
+        setOfferingStatus(select.dataset.offeringStatus, select.dataset.section, select.value);
       });
 
-      function updateRisk(section, input) {
+      ui.riskControls.addEventListener("input", event => {
+        const input = event.target.closest("input[data-risk-input]");
+        if (!input) return;
+        const value = ui.riskControls.querySelector(`[data-risk-value="${input.dataset.riskInput}"]`);
+        if (value) value.textContent = input.value;
+      });
+      ui.riskControls.addEventListener("change", event => {
+        const input = event.target.closest("input[data-risk-input]");
+        if (!input || Number(appState.prefs.risks[input.dataset.riskInput]) === Number(input.value)) return;
         pushHistory();
-        appState.prefs.risks[section] = Number(input.value);
-        document.getElementById(`${section.toLowerCase()}RiskValue`).textContent = input.value;
+        appState.prefs.risks[input.dataset.riskInput] = Number(input.value);
         markDirty();
-      }
-      ui.tn45Risk.addEventListener("change", () => updateRisk("TN45", ui.tn45Risk));
-      ui.tn48Risk.addEventListener("change", () => updateRisk("TN48", ui.tn48Risk));
-      ui.tn45Risk.addEventListener("input", () => { ui.tn45RiskValue.textContent = ui.tn45Risk.value; });
-      ui.tn48Risk.addEventListener("input", () => { ui.tn48RiskValue.textContent = ui.tn48Risk.value; });
+      });
+      ui.riskControls.addEventListener("click", event => {
+        const button = event.target.closest("button[data-remove-risk]");
+        if (!button) return;
+        pushHistory();
+        delete appState.prefs.risks[button.dataset.removeRisk];
+        buildRiskControls();
+        markDirty(`${button.dataset.removeRisk} removed from demand risk.`);
+      });
+      ui.addRiskBlock.addEventListener("click", () => {
+        const section = ui.riskBlockSelect.value;
+        if (!section) return;
+        pushHistory();
+        appState.prefs.risks[section] = 5;
+        buildRiskControls();
+        markDirty(`${section} added to demand risk at 5/10.`);
+      });
 
       ui.generateButton.addEventListener("click", () => generateSchedules());
+      ui.shuffleRemainingButton.addEventListener("click", () => generateSchedules({ shuffle: true }));
+      ui.applyPreferencesButton.addEventListener("click", applyPendingChanges);
+      function setGenerateMenu(open) {
+        ui.generateControl.classList.toggle("menu-open", open);
+        ui.generateMenuButton.setAttribute("aria-expanded", String(open));
+      }
+      ui.generateMenuButton.addEventListener("click", event => {
+        event.stopPropagation();
+        setGenerateMenu(!ui.generateControl.classList.contains("menu-open"));
+      });
+      ui.generateControl.addEventListener("click", event => event.stopPropagation());
       ui.themeButton.addEventListener("click", toggleTheme);
       ui.undoButton.addEventListener("click", undoLastChange);
       ui.resetButton.addEventListener("click", resetPreferences);
@@ -917,7 +1315,6 @@
       ui.nextOption.addEventListener("click", () => navigateOptions(1));
       ui.scheduleOption.addEventListener("change", () => {
         if (appState.dirty) return;
-        appState.draftSwap = null;
         appState.selectedIndex = Number(ui.scheduleOption.value);
         appState.prefs.lastSelection = currentSelectionMap();
         savePreferences();
@@ -945,16 +1342,25 @@
         if (event.key === "Escape") {
           if (!ui.easterEgg.hidden) {
             closeEasterEgg();
-          } else if (appState.draftSwap) {
-            appState.draftSwap = null;
-            renderApp();
+          } else if (ui.generateControl.classList.contains("menu-open")) {
+            setGenerateMenu(false);
           }
         }
       });
+      document.addEventListener("click", () => setGenerateMenu(false));
 
       loadPreferences();
+      appState.prefs.locks = {};
+      appState.prefs.lastSelection = {};
+      appState.manualDraft = {};
+      appState.ranked = [];
+      appState.selectedIndex = 0;
+      appState.evaluatedCount = 0;
+      appState.dirty = false;
+      appState.generationAttempted = false;
+      savePreferences();
       loadTheme();
       syncPreferenceControls();
       initPanels();
-      generateSchedules({ recordHistory: false, preferredSelection: appState.prefs.lastSelection });
+      renderApp();
 })();

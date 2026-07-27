@@ -5,9 +5,16 @@
   } = globalThis.FEUScheduler.data;
 
       function sectionRisk(section, prefs) {
-        if (section === "TN45" || section === "TN48") return prefs.risks[section];
-        if (section === "TN49" || section === "TN44") return 3;
+        if (Object.prototype.hasOwnProperty.call(prefs.risks, section)) return Number(prefs.risks[section]);
         return 2;
+      }
+
+      function offeringKey(subjectCode, section) {
+        return `${subjectCode}|${section}`;
+      }
+
+      function offeringStatus(prefs, subjectCode, section) {
+        return prefs.statuses[offeringKey(subjectCode, section)] || "available";
       }
 
       function timeWindowFor(day, prefs) {
@@ -60,10 +67,154 @@
       function hardValid(selection, prefs) {
         if (selection.length !== SUBJECTS.length) return false;
         return new Set(selection.map(item => item.subject)).size === SUBJECTS.length
-          && selection.every(item => prefs.statuses[item.section] !== "full")
+          && selection.every(item => offeringStatus(prefs, item.subject, item.section) !== "full")
           && selection.every(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)))
           && !scheduleConflicts(selection)
           && satisfiesFreeDays(selection, prefs);
+      }
+
+      function offeringConstraintIssues(chosen, subjectCode, prefs) {
+        const issues = [];
+        if (offeringStatus(prefs, subjectCode, chosen.section) === "full") {
+          issues.push({
+            type: "full",
+            group: "section",
+            subjects: [subjectCode],
+            message: `${chosen.section} is marked Full in Constraints.`
+          });
+        }
+        if (prefs.locks[subjectCode] && prefs.locks[subjectCode] !== chosen.section) {
+          issues.push({
+            type: "lock",
+            group: "section",
+            subjects: [subjectCode],
+            message: `${subjectCode} is locked to ${prefs.locks[subjectCode]}.`
+          });
+        }
+        for (const meeting of chosen.meetings) {
+          if (!meetingAllowed(meeting, prefs)) {
+            const window = timeWindowFor(meeting.day, prefs);
+            issues.push({
+              type: "time",
+              group: "time",
+              subjects: [subjectCode],
+              message: `${meeting.day} ${meeting.start}:00–${meeting.end}:00 is outside the allowed ${window.start}:00–${window.end}:00 window.`
+            });
+          }
+          if (prefs.freeDays.includes(meeting.day)) {
+            issues.push({
+              type: "free-day",
+              group: "day",
+              subjects: [subjectCode],
+              message: `${meeting.day} is set as a day to keep free.`
+            });
+          }
+        }
+        return issues;
+      }
+
+      function overlapIssue(a, b) {
+        for (const left of a.meetings) {
+          const right = b.meetings.find(item => overlaps(left, item));
+          if (right) {
+            return {
+              type: "overlap",
+              group: "schedule",
+              subjects: [a.subject, b.subject],
+              message: `${a.subject} ${a.section} conflicts with ${b.subject} ${b.section} on ${left.day} ${left.start}:00–${Math.min(left.end, right.end)}:00.`
+            };
+          }
+        }
+        return null;
+      }
+
+      function optionAvailabilityForSelection(selection, subjectCode, chosen, prefs) {
+        const reasons = offeringConstraintIssues(chosen, subjectCode, prefs);
+        for (const other of selection) {
+          if (other.subject === subjectCode) continue;
+          const issue = overlapIssue(chosen, other);
+          if (issue) reasons.push(issue);
+        }
+        let state = "available";
+        if (reasons.some(issue => issue.type === "full")) {
+          state = "full";
+        } else if (reasons.some(issue => issue.type === "overlap")) {
+          state = "conflict";
+        } else if (reasons.some(issue => issue.type === "lock")) {
+          state = "locked";
+        } else if (reasons.length) {
+          state = "constraint";
+        } else if (offeringStatus(prefs, subjectCode, chosen.section) === "avoid") {
+          state = "avoid";
+        }
+        return { allowed: reasons.length === 0, state, reasons };
+      }
+
+      function validateManualSelection(selectionMap, prefs) {
+        const selection = [];
+        const missing = [];
+        const issues = [];
+
+        for (const subject of SUBJECTS) {
+          const section = selectionMap?.[subject.code];
+          if (!section) {
+            missing.push(subject.code);
+            continue;
+          }
+          const chosen = offerings[subject.code].find(item => item.section === section);
+          if (!chosen) {
+            issues.push({
+              type: "unknown",
+              subjects: [subject.code],
+              message: `${subject.code} does not have a ${section} offering.`
+            });
+            continue;
+          }
+          selection.push(chosen);
+          issues.push(...offeringConstraintIssues(chosen, subject.code, prefs));
+        }
+
+        for (let first = 0; first < selection.length; first++) {
+          for (let second = first + 1; second < selection.length; second++) {
+            const issue = overlapIssue(selection[first], selection[second]);
+            if (issue) issues.push(issue);
+          }
+        }
+
+        const complete = missing.length === 0 && selection.length === SUBJECTS.length;
+        return {
+          complete,
+          valid: complete && issues.length === 0,
+          selection,
+          missing,
+          issues
+        };
+      }
+
+      function manualOptionAvailability(selectionMap, subjectCode, section, prefs) {
+        const nextSelection = { ...(selectionMap || {}), [subjectCode]: section };
+        const chosen = offerings[subjectCode]?.find(item => item.section === section);
+        if (!chosen) {
+          return {
+            allowed: false,
+            state: "constraint",
+            reasons: [{
+              type: "unknown",
+              group: "section",
+              subjects: [subjectCode],
+              message: `${subjectCode} does not have a ${section} offering.`
+            }],
+            selection: nextSelection
+          };
+        }
+        const selection = SUBJECTS
+          .map(subject => offerings[subject.code].find(item => item.section === nextSelection[subject.code]))
+          .filter(Boolean);
+        const availability = optionAvailabilityForSelection(selection, subjectCode, chosen, prefs);
+        return {
+          ...availability,
+          selection: nextSelection
+        };
       }
 
       function calculateMetrics(selection, prefs) {
@@ -91,7 +242,7 @@
         }
 
         const riskExposure = selection.reduce((sum, item) => sum + sectionRisk(item.section, prefs), 0);
-        const avoidedPicks = selection.filter(item => prefs.statuses[item.section] === "avoid").length;
+        const avoidedPicks = selection.filter(item => offeringStatus(prefs, item.subject, item.section) === "avoid").length;
         const concentration = Object.entries(sectionCounts).reduce((sum, [section, count]) => {
           return sum + ((section === "TN45" || section === "TN48") && count > 1 ? (count - 1) * 2 : 0);
         }, 0);
@@ -120,12 +271,10 @@
         if (!selected) return [];
         return offerings[subjectCode]
           .filter(alt => alt.section !== selected.section)
-          .filter(alt => prefs.statuses[alt.section] !== "full")
-          .filter(alt => alt.meetings.every(meeting => meetingAllowed(meeting, prefs)))
-          .filter(alt => validReplacement(candidate.selection, subjectCode, alt, prefs))
+          .filter(alt => optionAvailabilityForSelection(candidate.selection, subjectCode, alt, prefs).allowed)
           .sort((a,b) => {
-            const statusDelta = (prefs.statuses[a.section] === "avoid" ? 1 : 0)
-              - (prefs.statuses[b.section] === "avoid" ? 1 : 0);
+            const statusDelta = (offeringStatus(prefs, a.subject, a.section) === "avoid" ? 1 : 0)
+              - (offeringStatus(prefs, b.subject, b.section) === "avoid" ? 1 : 0);
             const riskDelta = sectionRisk(a.section, prefs) - sectionRisk(b.section, prefs);
             return statusDelta || riskDelta || a.section.localeCompare(b.section);
           });
@@ -136,12 +285,10 @@
         for (const selected of candidate.selection) {
           fallbackMap[selected.subject] = offerings[selected.subject]
             .filter(alt => alt.section !== selected.section)
-            .filter(alt => prefs.statuses[alt.section] !== "full")
-            .filter(alt => alt.meetings.every(meeting => meetingAllowed(meeting, prefs)))
-            .filter(alt => validReplacement(candidate.selection, selected.subject, alt, prefs))
+            .filter(alt => optionAvailabilityForSelection(candidate.selection, selected.subject, alt, prefs).allowed)
             .sort((a,b) => {
-              const statusDelta = (prefs.statuses[a.section] === "avoid" ? 1 : 0)
-                - (prefs.statuses[b.section] === "avoid" ? 1 : 0);
+              const statusDelta = (offeringStatus(prefs, a.subject, a.section) === "avoid" ? 1 : 0)
+                - (offeringStatus(prefs, b.subject, b.section) === "avoid" ? 1 : 0);
               const riskDelta = sectionRisk(a.section, prefs) - sectionRisk(b.section, prefs);
               return statusDelta || riskDelta || a.section.localeCompare(b.section);
             });
@@ -171,7 +318,7 @@
         for (const subject of SUBJECTS) {
           const lockedSection = prefs.locks[subject.code];
           options[subject.code] = offerings[subject.code]
-            .filter(item => prefs.statuses[item.section] !== "full")
+            .filter(item => offeringStatus(prefs, subject.code, item.section) !== "full")
             .filter(item => !lockedSection || item.section === lockedSection)
             .filter(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)));
         }
@@ -215,7 +362,7 @@
         for (const subject of SUBJECTS) {
           const lockedSection = prefs.locks[subject.code];
           options[subject.code] = offerings[subject.code]
-            .filter(item => prefs.statuses[item.section] !== "full")
+            .filter(item => offeringStatus(prefs, subject.code, item.section) !== "full")
             .filter(item => !lockedSection || item.section === lockedSection)
             .filter(item => item.meetings.every(meeting => meeting.day !== day))
             .filter(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)));
@@ -276,6 +423,8 @@
 
   globalThis.FEUScheduler.solver = {
     sectionRisk,
+    offeringKey,
+    offeringStatus,
     timeWindowFor,
     meetingAllowed,
     overlaps,
@@ -284,6 +433,9 @@
     satisfiesFreeDays,
     scheduleConflicts,
     hardValid,
+    offeringConstraintIssues,
+    validateManualSelection,
+    manualOptionAvailability,
     calculateMetrics,
     validReplacement,
     compatibleAlternatives,

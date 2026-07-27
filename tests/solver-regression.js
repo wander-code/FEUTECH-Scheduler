@@ -86,9 +86,15 @@ assert.ok(scripts.length, "The optimizer must include an inline script.");
 const exposed = `
 globalThis.__schedulerTest = {
   DAYS, SECTIONS, SUBJECTS, offerings, appState, defaultPreferences,
-  enumerateSchedules, diversifySchedules, hardValid, meetingAllowed,
-  satisfiesFreeDays, validReplacement, analyzeFreeDayFlexibility,
-  applyTheme, openEasterEgg, closeEasterEgg, ui
+  enumerateSchedules, diversifySchedules,
+  hardValid: globalThis.FEUScheduler.solver.hardValid,
+  meetingAllowed: globalThis.FEUScheduler.solver.meetingAllowed,
+  satisfiesFreeDays: globalThis.FEUScheduler.solver.satisfiesFreeDays,
+  validReplacement: globalThis.FEUScheduler.solver.validReplacement,
+  validateManualSelection, manualOptionAvailability,
+  analyzeFreeDayFlexibility, offeringKey, offeringStatus, sectionRisk,
+  applyTheme, applyManualChoice, applyPendingChanges,
+  openEasterEgg, closeEasterEgg, ui
 };
 `;
 const script = scripts.at(-1)[1].replace(/\n\s*\}\)\(\);\s*$/, `${exposed}\n})();`);
@@ -96,6 +102,12 @@ vm.runInNewContext(script, context, { filename: "Schedule_Optimizer.html" });
 
 const api = context.__schedulerTest;
 assert.ok(api, "Test API exposure failed.");
+assert.equal(api.appState.ranked.length, 0, "Startup must leave the schedule empty.");
+assert.deepEqual(
+  Object.keys(api.appState.prefs.locks),
+  [],
+  "Startup must not restore hidden subject locks into an empty schedule."
+);
 
 api.appState.theme = "dark";
 api.applyTheme();
@@ -133,10 +145,16 @@ function assertValidSet(candidates, prefs, label) {
 }
 
 const defaults = api.defaultPreferences();
+assert.equal(defaults.schemaVersion, 3, "Per-offering availability requires preference schema 3.");
 assert.ok(
   Object.values(defaults.statuses).every(status => status === "available"),
   "Section statuses should default to Available; TN45/TN48 risk is handled separately."
 );
+const editableRiskPrefs = api.defaultPreferences();
+delete editableRiskPrefs.risks.TN45;
+assert.equal(api.sectionRisk("TN45", editableRiskPrefs), 2, "Removing a demand-risk block should restore normal risk.");
+editableRiskPrefs.risks.TN41 = 8;
+assert.equal(api.sectionRisk("TN41", editableRiskPrefs), 8, "Added demand-risk blocks should use their selected value.");
 const defaultResults = solve(defaults);
 assertValidSet(defaultResults, defaults, "Auto");
 assert.equal(
@@ -150,6 +168,102 @@ assert.equal(
   "The first choice should avoid TN45 and TN48 when a strong non-avoided result exists."
 );
 
+const defaultManualMap = Object.fromEntries(defaultResults[0].selection.map(item => [item.subject, item.section]));
+const validManual = api.validateManualSelection(defaultManualMap, defaults);
+assert.equal(validManual.complete, true, "A six-subject manual schedule should be complete.");
+assert.equal(validManual.valid, true, "The optimizer's top schedule should pass manual validation.");
+const partialManual = api.validateManualSelection({ [api.SUBJECTS[0].code]: defaultManualMap[api.SUBJECTS[0].code] }, defaults);
+assert.equal(partialManual.complete, false, "A partial manual schedule must not be applicable.");
+assert.equal(partialManual.missing.length, api.SUBJECTS.length - 1, "Manual validation should identify missing subjects.");
+
+const fullManualPrefs = api.defaultPreferences();
+const fullSubject = api.SUBJECTS[0].code;
+fullManualPrefs.statuses[api.offeringKey(fullSubject, defaultManualMap[fullSubject])] = "full";
+const fullManual = api.validateManualSelection(defaultManualMap, fullManualPrefs);
+assert.ok(fullManual.issues.some(issue => issue.type === "full"), "Manual validation must reject a Full block.");
+const fullAvailability = api.manualOptionAvailability(
+  defaultManualMap,
+  fullSubject,
+  defaultManualMap[fullSubject],
+  fullManualPrefs
+);
+assert.equal(fullAvailability.allowed, false);
+assert.equal(fullAvailability.state, "full", "Full choices must use the red Full state.");
+
+let overlappingManual = null;
+let overlappingManualMap = null;
+for (let first = 0; first < api.SUBJECTS.length && !overlappingManual; first++) {
+  for (let second = first + 1; second < api.SUBJECTS.length && !overlappingManual; second++) {
+    const leftSubject = api.SUBJECTS[first].code;
+    const rightSubject = api.SUBJECTS[second].code;
+    for (const left of api.offerings[leftSubject]) {
+      for (const right of api.offerings[rightSubject]) {
+        const candidateMap = { ...defaultManualMap, [leftSubject]: left.section, [rightSubject]: right.section };
+        const validation = api.validateManualSelection(candidateMap, defaults);
+        if (validation.issues.some(issue => issue.type === "overlap")) {
+          overlappingManual = validation;
+          overlappingManualMap = candidateMap;
+          break;
+        }
+      }
+      if (overlappingManual) break;
+    }
+  }
+}
+assert.ok(overlappingManual, "The fixture should contain an overlapping pair for manual-builder testing.");
+assert.equal(overlappingManual.valid, false, "An overlapping manual schedule must be rejected.");
+const overlapIssue = overlappingManual.issues.find(issue => issue.type === "overlap");
+const conflictSubject = overlapIssue.subjects[0];
+const conflictAvailability = api.manualOptionAvailability(
+  overlappingManualMap,
+  conflictSubject,
+  overlappingManualMap[conflictSubject],
+  defaults
+);
+assert.equal(conflictAvailability.allowed, false);
+assert.equal(conflictAvailability.state, "conflict", "Overlapping choices must use the gray Conflict state.");
+assert.ok(
+  conflictAvailability.reasons.some(issue => issue.message.includes("conflicts with")),
+  "Conflict choices should explain the other section."
+);
+
+const protectedDayPrefs = api.defaultPreferences();
+const protectedSubject = api.SUBJECTS[0].code;
+const protectedOffering = api.offerings[protectedSubject][0];
+protectedDayPrefs.freeDays = [protectedOffering.meetings[0].day];
+const protectedAvailability = api.manualOptionAvailability(
+  defaultManualMap,
+  protectedSubject,
+  protectedOffering.section,
+  protectedDayPrefs
+);
+assert.equal(protectedAvailability.allowed, false);
+assert.equal(protectedAvailability.state, "constraint", "Protected-day choices must use the Constraint state.");
+assert.ok(protectedAvailability.reasons.some(issue => issue.group === "day"));
+
+const lockedAvailabilityPrefs = api.defaultPreferences();
+const lockedChoiceSubject = api.SUBJECTS[0].code;
+const lockedChoices = api.offerings[lockedChoiceSubject];
+lockedAvailabilityPrefs.locks[lockedChoiceSubject] = lockedChoices[0].section;
+const lockedAvailability = api.manualOptionAvailability(
+  defaultManualMap,
+  lockedChoiceSubject,
+  lockedChoices[1].section,
+  lockedAvailabilityPrefs
+);
+assert.equal(lockedAvailability.state, "locked", "A non-locked choice must explain the active lock.");
+
+const avoidAvailabilityPrefs = api.defaultPreferences();
+avoidAvailabilityPrefs.statuses[api.offeringKey(fullSubject, defaultManualMap[fullSubject])] = "avoid";
+const avoidAvailability = api.manualOptionAvailability(
+  defaultManualMap,
+  fullSubject,
+  defaultManualMap[fullSubject],
+  avoidAvailabilityPrefs
+);
+assert.equal(avoidAvailability.allowed, true, "Avoid must remain selectable.");
+assert.equal(avoidAvailability.state, "avoid", "Avoid should use a soft-warning state.");
+
 const dayFlexibility = api.analyzeFreeDayFlexibility(defaults);
 assert.equal(
   [...dayFlexibility.map(item => item.day)].sort().join("|"),
@@ -161,7 +275,10 @@ assert.ok(dayFlexibility.every(item => Number.isInteger(item.minClassDays) && it
 assert.ok(dayFlexibility[0].count >= dayFlexibility[1].count, "The recommended day must have the most valid combinations.");
 
 const avoidPrefs = api.defaultPreferences();
-avoidPrefs.statuses.TN49 = "avoid";
+for (const subject of api.SUBJECTS) {
+  const tn49 = api.offerings[subject.code].find(item => item.section === "TN49");
+  if (tn49) avoidPrefs.statuses[api.offeringKey(subject.code, "TN49")] = "avoid";
+}
 const avoidResults = solve(avoidPrefs);
 assertValidSet(avoidResults, avoidPrefs, "Avoid TN49");
 assert.equal(
@@ -225,7 +342,13 @@ for (const candidate of latestResults.slice(0, 50)) {
 
 for (const fullSections of [["TN45"], ["TN48"], ["TN45", "TN48"]]) {
   const prefs = api.defaultPreferences();
-  for (const section of fullSections) prefs.statuses[section] = "full";
+  for (const subject of api.SUBJECTS) {
+    for (const option of api.offerings[subject.code]) {
+      if (fullSections.includes(option.section)) {
+        prefs.statuses[api.offeringKey(subject.code, option.section)] = "full";
+      }
+    }
+  }
   const results = solve(prefs);
   assertValidSet(results, prefs, `${fullSections.join("+")}-full`);
   for (const candidate of results.slice(0, 50)) {
@@ -236,6 +359,34 @@ for (const fullSections of [["TN45"], ["TN48"], ["TN45", "TN48"]]) {
   }
 }
 
+const singleOfferingPrefs = api.defaultPreferences();
+const singleFullSubject = api.SUBJECTS[0].code;
+const singleFullSection = defaultManualMap[singleFullSubject];
+singleOfferingPrefs.statuses[api.offeringKey(singleFullSubject, singleFullSection)] = "full";
+const otherSubjectWithBlock = api.SUBJECTS.find(subject =>
+  subject.code !== singleFullSubject
+    && api.offerings[subject.code].some(option => option.section === singleFullSection)
+);
+assert.ok(otherSubjectWithBlock, "The fixture should share blocks across subjects.");
+assert.equal(
+  api.offeringStatus(singleOfferingPrefs, otherSubjectWithBlock.code, singleFullSection),
+  "available",
+  "Marking one subject/block Full must not mark the same block Full for another subject."
+);
+const singleOfferingResults = solve(singleOfferingPrefs);
+assertValidSet(singleOfferingResults, singleOfferingPrefs, "One subject offering full");
+assert.ok(singleOfferingResults.every(candidate =>
+  candidate.selection.find(item => item.subject === singleFullSubject).section !== singleFullSection
+));
+const singleOfferingFlexibility = api.analyzeFreeDayFlexibility(singleOfferingPrefs);
+assert.ok(
+  singleOfferingFlexibility.some(item => {
+    const baseline = dayFlexibility.find(day => day.day === item.day);
+    return baseline && item.count < baseline.count;
+  }),
+  "Most flexible day counts must update when one subject offering becomes Full."
+);
+
 const lockedPrefs = api.defaultPreferences();
 const lockedSubject = api.SUBJECTS[0].code;
 const lockedSection = defaultResults[0].selection.find(item => item.subject === lockedSubject).section;
@@ -245,6 +396,10 @@ assertValidSet(lockedResults, lockedPrefs, "Locked subject");
 assert.ok(lockedResults.every(candidate =>
   candidate.selection.find(item => item.subject === lockedSubject).section === lockedSection
 ));
+assert.ok(
+  lockedResults.every(candidate => candidate.fallbackMap[lockedSubject].length === 0),
+  "A locked subject must not advertise replacement choices elsewhere in the app."
+);
 
 for (const candidate of defaultResults.slice(0, 30)) {
   for (const subject of api.SUBJECTS) {
@@ -256,6 +411,38 @@ for (const candidate of defaultResults.slice(0, 30)) {
     }
   }
 }
+
+const immediateCandidate = defaultResults[0];
+const immediateSubject = api.SUBJECTS.find(subject => immediateCandidate.fallbackMap[subject.code].length);
+const immediateAlternative = immediateCandidate.fallbackMap[immediateSubject.code][0];
+api.appState.prefs = api.defaultPreferences();
+api.appState.ranked = [immediateCandidate];
+api.appState.selectedIndex = 0;
+api.appState.manualDraft = Object.fromEntries(immediateCandidate.selection.map(item => [item.subject, item.section]));
+api.appState.history = [];
+api.appState.dirty = false;
+api.applyManualChoice(immediateSubject.code, immediateAlternative.section);
+assert.equal(
+  api.appState.ranked[0].selection.find(item => item.subject === immediateSubject.code).section,
+  immediateAlternative.section,
+  "Clicking an available Make a schedule choice must update the timetable candidate immediately."
+);
+assert.equal(api.appState.dirty, false, "An immediately applied valid choice should remain current.");
+assert.equal(api.appState.history.length, 1, "Immediate section changes must remain undoable.");
+assert.equal(
+  api.appState.prefs.locks[immediateSubject.code],
+  immediateAlternative.section,
+  "Every manual section choice must lock automatically."
+);
+const appliedSignature = signature(api.appState.ranked[0]);
+api.appState.dirty = true;
+api.applyPendingChanges();
+assert.equal(
+  signature(api.appState.ranked[0]),
+  appliedSignature,
+  "Apply changes must preserve the configured schedule instead of generating a replacement."
+);
+assert.equal(api.appState.dirty, false, "Apply changes must clear the pending state.");
 
 assert.equal(api.SUBJECTS.some(subject => subject.code === "GED0085"), false, "Gender and Society must remain excluded.");
 assert.equal(signature(solve(api.defaultPreferences())[0]), signature(solve(api.defaultPreferences())[0]), "Ranking must be deterministic.");

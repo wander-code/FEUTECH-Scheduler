@@ -26,6 +26,29 @@
         <button class="compact-button" id="resetButton" type="button" title="Restore the default preferences">
           Reset
         </button>
+        <div class="generate-control" id="generateControl">
+          <button class="generate-now" id="generateButton" type="button">Generate</button>
+          <button class="generate-menu-button" id="generateMenuButton" type="button" aria-label="Show active constraints" aria-expanded="false">⌄</button>
+          <section class="generate-popover" id="generatePopover" aria-label="Active generation constraints">
+            <div class="popover-heading">
+              <strong>Schedule actions</strong>
+              <span>Manual choices stay locked while the rest changes</span>
+            </div>
+            <div class="generate-action-grid">
+              <button class="generate-action" id="shuffleRemainingButton" type="button">
+                <strong>Shuffle remaining</strong>
+                <span>Keep locked choices and try another valid mix</span>
+              </button>
+              <button class="generate-action secondary" id="applyPreferencesButton" type="button">
+                <strong>Apply changes</strong>
+                <span>Keep this schedule and check pending constraints</span>
+              </button>
+            </div>
+            <div class="popover-divider"><span>Active constraints</span></div>
+            <div class="info-grid" id="preferenceSummary"></div>
+            <p class="generation-status" id="generationStatus">Choose manually or generate a complete schedule.</p>
+          </section>
+        </div>
       </div>
     </header>
 
@@ -49,108 +72,87 @@
         <div class="calendar-shell" id="calendarShell" aria-live="polite">
           <div class="empty-stage">
             <div>
-              <h2>Building the first option</h2>
-              <p>The optimizer is checking time conflicts, protected days, availability, and fallback strength.</p>
+              <span class="empty-eyebrow">Start empty</span>
+              <h2>Choose how to build your schedule</h2>
+              <p>Select sections yourself in Make a schedule, or generate a complete valid timetable. Manual selections lock automatically.</p>
             </div>
           </div>
         </div>
 
+        <section class="board-editor" id="boardEditor" aria-label="Selected class editor" hidden></section>
         <div class="schedule-footer" id="scheduleMetrics" aria-label="Schedule summary"></div>
       </section>
 
       <aside class="control-rail" id="controlRail" aria-label="Schedule controls">
-        <section class="bento-card" data-panel="generate">
+        <section class="bento-card priority-card" data-panel="manual-builder">
           <div class="bento-header">
             <div class="bento-title">
-              <span class="bento-icon">✦</span>
-              <div><h3>Generate</h3><p>Build and navigate ranked options</p></div>
+              <span class="bento-icon">＋</span>
+              <div><h3>Make a schedule</h3><p>Choose actual sections with live checks</p></div>
             </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse Generate panel">⌄</button>
+            <button class="collapse-arrow" type="button" aria-label="Collapse manual schedule builder">⌄</button>
           </div>
           <div class="bento-body">
-            <button class="primary-wide" id="generateButton" type="button">Generate best schedule</button>
-            <div class="info-grid" id="preferenceSummary" aria-label="Active preference summary"></div>
-            <p class="setting-help" id="generationStatus">Preferences are ready.</p>
+            <p class="setting-help" style="margin-top:0">Pick from real FEU offerings. Open a subject to see which sections are selectable and why other choices are blocked.</p>
+            <div class="availability-legend" aria-label="Section choice legend">
+              <span data-legend="selected">Selected</span>
+              <span data-legend="full">Full</span>
+              <span data-legend="conflict">Conflict</span>
+              <span data-legend="constraint">Constraint</span>
+            </div>
+            <div class="manual-builder" id="manualBuilder"></div>
+            <p class="setting-help">Selecting an available section updates the timetable immediately and locks that subject. Unlock it only if Generate or Shuffle may replace it.</p>
           </div>
         </section>
 
-        <section class="bento-card" data-panel="free-days">
+        <section class="bento-card constraints-card" data-panel="constraints">
           <div class="bento-header">
             <div class="bento-title">
-              <span class="bento-icon">○</span>
-              <div><h3>Days to keep free</h3><p>Every checked day stays class-free</p></div>
+              <span class="bento-icon">☷</span>
+              <div><h3>Constraints</h3><p>Protected days and allowed times</p></div>
             </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse free days panel">⌄</button>
+            <button class="collapse-arrow" type="button" aria-label="Collapse Constraints panel">⌄</button>
           </div>
           <div class="bento-body">
-            <div class="check-grid" id="freeDayChecks">
-              <div class="choice-check"><input type="checkbox" id="free-Monday" value="Monday"><label for="free-Monday">Monday</label></div>
-              <div class="choice-check"><input type="checkbox" id="free-Wednesday" value="Wednesday"><label for="free-Wednesday">Wednesday</label></div>
-              <div class="choice-check"><input type="checkbox" id="free-Thursday" value="Thursday"><label for="free-Thursday">Thursday</label></div>
-              <div class="choice-check"><input type="checkbox" id="free-Saturday" value="Saturday"><label for="free-Saturday">Saturday</label></div>
-            </div>
-            <p class="setting-help">With nothing checked, Auto prioritizes the fewest total class days. Every checked day becomes a hard free-day requirement.</p>
-          </div>
-        </section>
-
-        <section class="bento-card" data-panel="time-window">
-          <div class="bento-header">
-            <div class="bento-title">
-              <span class="bento-icon">◷</span>
-              <div><h3>Earliest and latest</h3><p>Set grouped or day-specific windows</p></div>
-            </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse time window panel">⌄</button>
-          </div>
-          <div class="bento-body">
-            <div class="mode-tabs" role="tablist" aria-label="Time preference mode">
-              <button class="mode-tab active" type="button" data-time-mode="grouped">Grouped</button>
-              <button class="mode-tab" type="button" data-time-mode="daily">Per day</button>
-            </div>
-            <div class="setting-row" id="groupedTimes"></div>
-            <div class="setting-row" id="dailyTimes" hidden></div>
-            <p class="setting-help">A class must start at or after the earliest time and end by the latest time.</p>
+            <section class="constraint-group" aria-labelledby="constraintDaysTitle">
+              <div class="constraint-heading">
+                <div><strong id="constraintDaysTitle">Days to keep free</strong><span>Hard rule</span></div>
+                <small>Unchecked means Auto</small>
+              </div>
+              <div class="check-grid" id="freeDayChecks">
+                <div class="choice-check"><input type="checkbox" id="free-Monday" value="Monday"><label for="free-Monday">Monday</label></div>
+                <div class="choice-check"><input type="checkbox" id="free-Wednesday" value="Wednesday"><label for="free-Wednesday">Wednesday</label></div>
+                <div class="choice-check"><input type="checkbox" id="free-Thursday" value="Thursday"><label for="free-Thursday">Thursday</label></div>
+                <div class="choice-check"><input type="checkbox" id="free-Saturday" value="Saturday"><label for="free-Saturday">Saturday</label></div>
+              </div>
+              <p class="setting-help">Every checked day must remain class-free. With nothing checked, Generate minimizes total class days.</p>
+            </section>
+            <section class="constraint-group" aria-labelledby="constraintTimesTitle">
+              <div class="constraint-heading">
+                <div><strong id="constraintTimesTitle">Allowed class times</strong><span>Hard rule</span></div>
+              </div>
+              <div class="mode-tabs" role="tablist" aria-label="Time preference mode">
+                <button class="mode-tab active" type="button" data-time-mode="grouped">Grouped</button>
+                <button class="mode-tab" type="button" data-time-mode="daily">Per day</button>
+              </div>
+              <div class="setting-row" id="groupedTimes"></div>
+              <div class="setting-row" id="dailyTimes" hidden></div>
+              <p class="setting-help">Meetings outside the earliest/latest window are unavailable.</p>
+            </section>
           </div>
         </section>
 
         <section class="bento-card" data-panel="day-advisor">
           <div class="bento-header">
             <div class="bento-title">
-              <span class="bento-icon">♡</span>
-              <div><h3>Matching day-off advisor</h3><p>Compare Mon, Wed, Thu, and Sat</p></div>
+              <span class="bento-icon">◇</span>
+              <div><h3>Most flexible day</h3><p>Based on offerings still available</p></div>
             </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse day-off advisor panel">⌄</button>
+            <button class="collapse-arrow" type="button" aria-label="Collapse flexible day panel">⌄</button>
           </div>
           <div class="bento-body">
             <div class="day-advisor" id="dayOffAdvisor"></div>
-            <p class="setting-help">Compares Monday, Wednesday, Thursday, and Saturday as the only protected day while keeping your current Full sections, locks, and time windows. More valid combinations means more enrollment flexibility.</p>
-          </div>
-        </section>
-
-        <section class="bento-card" data-panel="subjects">
-          <div class="bento-header">
-            <div class="bento-title">
-              <span class="bento-icon">▦</span>
-              <div><h3>Subjects and sections</h3><p>Lock, switch, or replace one subject</p></div>
-            </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse subjects panel">⌄</button>
-          </div>
-          <div class="bento-body">
-            <p class="setting-help" style="margin-top:0">Lock keeps a subject unchanged during Generate. Arrows and dropdowns preview only compatible one-subject swaps; confirm the translucent preview with ✓.</p>
-            <div id="subjectControls" style="margin-top:10px"></div>
-          </div>
-        </section>
-
-        <section class="bento-card" data-panel="section-status">
-          <div class="bento-header">
-            <div class="bento-title">
-              <span class="bento-icon">!</span>
-              <div><h3>Section availability</h3><p>Available, avoid first, or full</p></div>
-            </div>
-            <button class="collapse-arrow" type="button" aria-label="Collapse availability panel">⌄</button>
-          </div>
-          <div class="bento-body">
-            <div class="status-list" id="sectionStatuses"></div>
-            <p class="setting-help"><strong>Available</strong> uses normal ranking. <strong>Avoid</strong> is a strong personal preference against first-choice use but keeps the section as a fallback. <strong>Full</strong> is a hard exclusion.</p>
+            <p class="setting-help">Recalculates Monday, Wednesday, Thursday, and Saturday using only subject offerings that are not Full, plus current locks and allowed times.</p>
           </div>
         </section>
 
@@ -163,15 +165,12 @@
             <button class="collapse-arrow" type="button" aria-label="Collapse demand risk panel">⌄</button>
           </div>
           <div class="bento-body">
-            <div class="setting-row">
-              <div class="setting-label"><label for="tn45Risk">TN45 demand risk</label><span id="tn45RiskValue">9</span></div>
-              <input id="tn45Risk" type="range" min="1" max="10" value="9">
+            <div class="risk-list" id="riskControls"></div>
+            <div class="risk-add-row">
+              <select id="riskBlockSelect" aria-label="Block to add to demand risk"></select>
+              <button class="compact-button" id="addRiskBlock" type="button">Add block</button>
             </div>
-            <div class="setting-row">
-              <div class="setting-label"><label for="tn48Risk">TN48 demand risk</label><span id="tn48RiskValue">9</span></div>
-              <input id="tn48Risk" type="range" min="1" max="10" value="9">
-            </div>
-            <p class="setting-help">Demand risk estimates how quickly a block may fill and gently reorders otherwise strong schedules. It does not make a section unavailable. Use Avoid for a stronger personal preference or Full only when a block cannot be selected.</p>
+            <p class="setting-help">Add only the blocks you expect to fill quickly. Risk reorders otherwise valid schedules; it never marks an offering Full.</p>
           </div>
         </section>
 
