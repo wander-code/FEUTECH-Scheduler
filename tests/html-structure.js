@@ -14,7 +14,7 @@ assert.deepEqual(missingLabelTargets, [], `Labels without matching controls: ${m
 assert.equal((html.match(/<script>/g) || []).length, 1, "The offline build should use one inline script.");
 assert.ok(html.includes('class="workspace"'), "The fixed schedule/control workspace is missing.");
 assert.ok(html.indexOf('class="schedule-stage"') < html.indexOf('class="control-rail"'), "Schedule must precede the control rail.");
-assert.equal((html.match(/class="bento-card(?: [^"]*)?"/g) || []).length, 6, "Expected six non-redundant bento panels.");
+assert.equal((html.match(/class="bento-card(?: [^"]*)?"/g) || []).length, 7, "Expected seven focused bento panels.");
 assert.ok(
   html.includes('id="free-Monday"')
     && html.includes('id="free-Wednesday"')
@@ -29,6 +29,15 @@ assert.equal(html.includes('data-panel="generate"'), false, "Generate must live 
 assert.equal(html.includes('data-panel="free-days"'), false, "Free-day controls should live inside Constraints.");
 assert.equal(html.includes('data-panel="time-window"'), false, "Time controls should live inside Constraints.");
 assert.equal(html.includes('data-panel="section-status"'), false, "Section rules should live inside Constraints.");
+assert.ok(
+  html.includes('data-panel="availability"')
+    && html.includes('id="availabilityScope"')
+    && html.includes('id="availabilitySection"')
+    && html.includes('id="availabilitySubject"')
+    && html.includes('id="availabilityStatus"')
+    && html.includes('id="applyAvailability"'),
+  "The dedicated block/course Availability module is incomplete."
+);
 assert.ok(html.includes("Ctrl+Z"), "Undo shortcut guidance is missing.");
 assert.ok(html.includes('id="resultFreshness"'), "Current/stale result feedback is missing.");
 assert.ok(html.includes('id="preferenceSummary"'), "Active preference summary is missing.");
@@ -42,13 +51,29 @@ assert.equal(html.includes("Matching day-off advisor"), false, "The obsolete mat
 assert.ok(html.includes('html[data-theme="dark"]'), "Dark theme styles are missing.");
 assert.ok(html.includes('id="boardEditor"') && html.includes("Click to customize"), "On-board class editing is missing.");
 assert.ok(
+  html.includes('name: "Social Issues and Professional Practice"')
+    && html.includes('name: "CS Elective - Introduction to Cybersecurity and Cybersecurity Essentials"')
+    && html.includes('class="class-course"'),
+  "Course codes and official subject names must both be available in the schedule UI."
+);
+assert.ok(
   html.includes('id="manualBuilder"') && html.includes('data-manual-lock=') && html.includes('data-offering-status='),
   "The unified immediate schedule builder is missing."
 );
 assert.equal(html.includes('id="manualApply"'), false, "Immediate schedule choices must not require a redundant Apply button.");
 assert.ok(html.includes("validateManualSelection"), "Manual schedules must use live solver validation.");
 assert.ok(html.includes("manualOptionAvailability"), "Every manual choice should use centralized availability reasons.");
-assert.ok(html.includes('data-legend="full"') && html.includes('data-legend="conflict"'), "The Full/conflict legend is missing.");
+assert.ok(
+  html.includes('data-legend="unavailable"') && html.includes('data-legend="full"') && html.includes('data-legend="conflict"'),
+  "The Portal unavailable/Full/conflict legend is missing."
+);
+assert.ok(html.includes('id="portalAvailabilitySummary"'), "Known portal-unavailable offerings need a persistent visible summary.");
+assert.ok(
+  html.includes('class="manual-meeting-row"')
+    && html.includes('<strong>${safeText(meeting.day)}</strong>')
+    && html.includes('displayMeetingTime(meeting)'),
+  "Manual section choices need aligned, full-day meeting rows with exact portal times."
+);
 assert.ok(
   html.indexOf('id="generateButton"') < html.indexOf('class="workspace"')
     && html.includes('id="generateMenuButton"')
@@ -62,9 +87,12 @@ assert.ok(
 );
 assert.ok(
   html.includes("Choose your path")
-    && html.includes("Manual choices appear immediately and lock automatically."),
-  "The application must start with a clear empty manual-or-generate choice."
+    && html.includes('data-empty-action="manual"')
+    && html.includes('data-empty-action="generate"')
+    && html.includes('data-empty-action="latest"'),
+  "The application must start with clear manual, generate, and load-previous choices."
 );
+assert.ok(html.includes('id="loadLatestButton"') && html.includes("LATEST_SCHEDULE_KEY"), "Latest-schedule cache controls are missing.");
 assert.equal(
   html.includes('generateSchedules({ recordHistory: false, preferredSelection: appState.prefs.lastSelection })'),
   false,
@@ -108,4 +136,4 @@ assert.ok(
   "Offline PNG schedule export is missing."
 );
 
-console.log(`HTML structure checks passed: ${new Set(ids).size} unique IDs and 6 non-redundant bento panels.`);
+console.log(`HTML structure checks passed: ${new Set(ids).size} unique IDs and 7 focused bento panels.`);

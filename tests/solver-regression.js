@@ -51,6 +51,7 @@ const documentStub = {
     return elements.get(id);
   },
   querySelectorAll() { return []; },
+  querySelector() { return null; },
   createElement() { return new ElementStub(); },
   addEventListener() {}
 };
@@ -85,7 +86,7 @@ assert.ok(scripts.length, "The optimizer must include an inline script.");
 
 const exposed = `
 globalThis.__schedulerTest = {
-  DAYS, SECTIONS, SUBJECTS, offerings, appState, defaultPreferences,
+  DAYS, SECTIONS, SUBJECTS, PORTAL_UNAVAILABLE, offerings, appState, defaultPreferences,
   enumerateSchedules, diversifySchedules,
   hardValid: globalThis.FEUScheduler.solver.hardValid,
   meetingAllowed: globalThis.FEUScheduler.solver.meetingAllowed,
@@ -94,6 +95,8 @@ globalThis.__schedulerTest = {
   validateManualSelection, manualOptionAvailability,
   analyzeFreeDayFlexibility, offeringKey, offeringStatus, sectionRisk,
   applyTheme, applyManualChoice, applyPendingChanges,
+  cacheLatestSchedule, readLatestSchedule, migrateLastSelectionToLatest, loadLatestSchedule, startManualSchedule,
+  setOfferingStatus, setBlockStatus,
   saveCurrentSchedule, openSavedSchedule, copySavedSchedule,
   deleteSavedSchedule, renameSavedSchedule, loadSavedSchedules,
   openEasterEgg, closeEasterEgg, ui
@@ -147,11 +150,37 @@ function assertValidSet(candidates, prefs, label) {
 }
 
 const defaults = api.defaultPreferences();
-assert.equal(defaults.schemaVersion, 3, "Per-offering availability requires preference schema 3.");
-assert.ok(
-  Object.values(defaults.statuses).every(status => status === "available"),
-  "Section statuses should default to Available; TN45/TN48 risk is handled separately."
+assert.equal(defaults.schemaVersion, 4, "Portal availability requires preference schema 4.");
+assert.equal(Object.keys(api.PORTAL_UNAVAILABLE).length, 7, "Expected six TN42 offerings and GED0065 TN46 to be portal-unavailable.");
+for (const subject of api.SUBJECTS) {
+  assert.equal(api.offeringStatus(defaults, subject.code, "TN42"), "unavailable", `${subject.code} TN42 must stay unavailable.`);
+}
+assert.equal(api.offeringStatus(defaults, "GED0065", "TN46"), "unavailable", "GED0065 TN46 must stay unavailable.");
+defaults.statuses[api.offeringKey("GED0049", "TN42")] = "available";
+assert.equal(
+  api.offeringStatus(defaults, "GED0049", "TN42"),
+  "unavailable",
+  "Stale saved preferences must not make a portal-unavailable offering selectable."
 );
+api.appState.prefs = api.defaultPreferences();
+api.appState.history = [];
+api.setBlockStatus("TN45", "full");
+for (const subject of api.SUBJECTS) {
+  assert.equal(api.offeringStatus(api.appState.prefs, subject.code, "TN45"), "full", `Entire-block rules must affect ${subject.code} TN45.`);
+}
+api.setBlockStatus("TN45", "available");
+for (const subject of api.SUBJECTS) {
+  assert.equal(api.offeringStatus(api.appState.prefs, subject.code, "TN45"), "available", `Removing an entire-block rule must restore ${subject.code} TN45.`);
+}
+api.setOfferingStatus("CS0037", "TN41", "unavailable");
+assert.equal(api.offeringStatus(api.appState.prefs, "CS0037", "TN41"), "unavailable", "A specific course/block must be markable as unavailable.");
+assert.equal(api.offeringStatus(api.appState.prefs, "CS0039", "TN41"), "available", "A specific course rule must not affect other courses in the block.");
+api.setOfferingStatus("CS0037", "TN41", "available");
+api.setBlockStatus("TN42", "available");
+for (const subject of api.SUBJECTS) {
+  assert.equal(api.offeringStatus(api.appState.prefs, subject.code, "TN42"), "unavailable", "Portal-recorded TN42 restrictions must remain protected.");
+}
+api.appState.prefs = api.defaultPreferences();
 const editableRiskPrefs = api.defaultPreferences();
 delete editableRiskPrefs.risks.TN45;
 assert.equal(api.sectionRisk("TN45", editableRiskPrefs), 2, "Removing a demand-risk block should restore normal risk.");
@@ -159,6 +188,14 @@ editableRiskPrefs.risks.TN41 = 8;
 assert.equal(api.sectionRisk("TN41", editableRiskPrefs), 8, "Added demand-risk blocks should use their selected value.");
 const defaultResults = solve(defaults);
 assertValidSet(defaultResults, defaults, "Auto");
+assert.ok(defaultResults.every(candidate => candidate.selection.every(item => item.section !== "TN42")), "TN42 must never appear in generated schedules.");
+assert.ok(defaultResults.every(candidate => candidate.selection.every(item => !(item.subject === "GED0065" && item.section === "TN46"))), "GED0065 TN46 must never appear in generated schedules.");
+for (const candidate of defaultResults) {
+  for (const alternatives of Object.values(candidate.fallbackMap)) {
+    assert.ok(alternatives.every(item => item.section !== "TN42"), "TN42 must not appear as a fallback.");
+    assert.ok(alternatives.every(item => !(item.subject === "GED0065" && item.section === "TN46")), "GED0065 TN46 must not appear as a fallback.");
+  }
+}
 assert.equal(
   defaultResults[0].metrics.classDays,
   Math.min(...defaultResults.map(candidate => candidate.metrics.classDays)),
@@ -245,7 +282,9 @@ assert.ok(protectedAvailability.reasons.some(issue => issue.group === "day"));
 
 const lockedAvailabilityPrefs = api.defaultPreferences();
 const lockedChoiceSubject = api.SUBJECTS[0].code;
-const lockedChoices = api.offerings[lockedChoiceSubject];
+const lockedChoices = api.offerings[lockedChoiceSubject].filter(choice =>
+  api.offeringStatus(lockedAvailabilityPrefs, lockedChoiceSubject, choice.section) === "available"
+);
 lockedAvailabilityPrefs.locks[lockedChoiceSubject] = lockedChoices[0].section;
 const lockedAvailability = api.manualOptionAvailability(
   defaultManualMap,
@@ -445,6 +484,26 @@ assert.equal(
   "Apply changes must preserve the configured schedule instead of generating a replacement."
 );
 assert.equal(api.appState.dirty, false, "Apply changes must clear the pending state.");
+
+storage.delete("feutech-scheduler-latest-v1");
+api.appState.prefs.lastSelection = Object.fromEntries(api.appState.ranked[0].selection.map(item => [item.subject, item.section]));
+assert.equal(api.migrateLastSelectionToLatest(), true, "A valid pre-update last selection should migrate into the latest cache.");
+assert.equal(api.cacheLatestSchedule(), true, "A complete valid schedule should be cached automatically.");
+const cachedSignature = signature(api.appState.ranked[0]);
+assert.ok(api.readLatestSchedule(), "The latest schedule cache should be readable.");
+api.appState.ranked = [];
+api.appState.manualDraft = {};
+api.loadLatestSchedule();
+assert.equal(signature(api.appState.ranked[0]), cachedSignature, "Load previous must restore the cached schedule.");
+api.appState.prefs.freeDays = ["Monday"];
+api.startManualSchedule();
+assert.equal(api.appState.ranked.length, 0, "Manual mode must start from an empty schedule.");
+assert.deepEqual([...api.appState.prefs.freeDays], [], "Manual mode must clear protected-day constraints.");
+assert.equal(api.appState.prefs.groupedTimes.tf.start, 7, "Manual mode must allow all listed Tuesday/Friday start times.");
+assert.equal(api.appState.prefs.groupedTimes.other.start, 7, "Manual mode must allow all listed start times on other days.");
+assert.ok(api.readLatestSchedule(), "Starting manually must not delete the latest cached schedule.");
+api.loadLatestSchedule();
+assert.equal(signature(api.appState.ranked[0]), cachedSignature, "The cached schedule must remain loadable after starting manual mode.");
 
 api.appState.savedSchedules = [];
 api.appState.activeSavedId = null;

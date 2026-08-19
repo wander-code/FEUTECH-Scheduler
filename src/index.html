@@ -26,6 +26,9 @@
         <button class="compact-button" id="resetButton" type="button" title="Restore the default preferences">
           Reset
         </button>
+        <button class="compact-button" id="loadLatestButton" type="button" title="Load the latest automatically cached schedule" disabled>
+          ↺ <span class="button-label">Load previous</span>
+        </button>
         <div class="generate-control" id="generateControl">
           <button class="generate-now" id="generateButton" type="button">Generate</button>
           <button class="generate-menu-button" id="generateMenuButton" type="button" aria-label="Show active constraints" aria-expanded="false">⌄</button>
@@ -75,6 +78,8 @@
           </div>
         </div>
 
+        <div class="portal-status" id="portalAvailabilitySummary" role="status" aria-label="Known FEU portal availability"></div>
+
         <div class="calendar-shell" id="calendarShell" aria-live="polite">
           <div class="empty-stage">
             <div>
@@ -102,6 +107,7 @@
             <p class="setting-help" style="margin-top:0">Pick from real FEU offerings. Open a subject to see which sections are selectable and why other choices are blocked.</p>
             <div class="availability-legend" aria-label="Section choice legend">
               <span data-legend="selected">Selected</span>
+              <span data-legend="unavailable">Portal unavailable</span>
               <span data-legend="full">Full</span>
               <span data-legend="conflict">Conflict</span>
               <span data-legend="constraint">Constraint</span>
@@ -148,6 +154,47 @@
           </div>
         </section>
 
+        <section class="bento-card availability-card" data-panel="availability">
+          <div class="bento-header">
+            <div class="bento-title">
+              <span class="bento-icon">●</span>
+              <div><h3>Availability</h3><p>Mark a block or one course Full or unavailable</p></div>
+            </div>
+            <button class="collapse-arrow" type="button" aria-label="Collapse Availability panel">⌄</button>
+          </div>
+          <div class="bento-body">
+            <p class="setting-help" style="margin-top:0">Choose whether the rule applies to every course in a block or only one course offering.</p>
+            <div class="availability-manager">
+              <label>
+                <span>Apply to</span>
+                <select id="availabilityScope">
+                  <option value="course">Specific course in a block</option>
+                  <option value="block">Entire block</option>
+                </select>
+              </label>
+              <label>
+                <span>Block section</span>
+                <select id="availabilitySection" aria-label="Block section"></select>
+              </label>
+              <label id="availabilitySubjectRow">
+                <span>Course</span>
+                <select id="availabilitySubject" aria-label="Course offering"></select>
+              </label>
+              <label>
+                <span>Set status</span>
+                <select id="availabilityStatus">
+                  <option value="full">Full — no seats</option>
+                  <option value="unavailable">Unavailable — cannot be selected</option>
+                  <option value="avoid">Avoid — use only as backup</option>
+                  <option value="available">Available — remove my rule</option>
+                </select>
+              </label>
+              <button class="availability-apply" id="applyAvailability" type="button">Apply to course</button>
+            </div>
+            <div class="availability-rules" id="availabilityRules" aria-live="polite"></div>
+          </div>
+        </section>
+
         <section class="bento-card" data-panel="day-advisor">
           <div class="bento-header">
             <div class="bento-title">
@@ -158,7 +205,7 @@
           </div>
           <div class="bento-body">
             <div class="day-advisor" id="dayOffAdvisor"></div>
-            <p class="setting-help">Recalculates Monday, Wednesday, Thursday, and Saturday using only subject offerings that are not Full, plus current locks and allowed times.</p>
+            <p class="setting-help">Recalculates Monday, Wednesday, Thursday, and Saturday using only offerings that are neither Full nor unavailable in the portal, plus current locks and allowed times.</p>
           </div>
         </section>
 

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const {
-    DAYS, SECTIONS, FREE_DAY_CHOICES, SUBJECTS, offerings
+    DAYS, SECTIONS, FREE_DAY_CHOICES, PORTAL_UNAVAILABLE, SUBJECTS, offerings
   } = globalThis.FEUScheduler.data;
 
       function sectionRisk(section, prefs) {
@@ -14,7 +14,13 @@
       }
 
       function offeringStatus(prefs, subjectCode, section) {
-        return prefs.statuses[offeringKey(subjectCode, section)] || "available";
+        const key = offeringKey(subjectCode, section);
+        if (PORTAL_UNAVAILABLE[key]) return "unavailable";
+        return prefs.statuses[key] || "available";
+      }
+
+      function offeringIsBlocked(prefs, subjectCode, section) {
+        return ["full", "unavailable"].includes(offeringStatus(prefs, subjectCode, section));
       }
 
       function timeWindowFor(day, prefs) {
@@ -67,7 +73,7 @@
       function hardValid(selection, prefs) {
         if (selection.length !== SUBJECTS.length) return false;
         return new Set(selection.map(item => item.subject)).size === SUBJECTS.length
-          && selection.every(item => offeringStatus(prefs, item.subject, item.section) !== "full")
+          && selection.every(item => !offeringIsBlocked(prefs, item.subject, item.section))
           && selection.every(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)))
           && !scheduleConflicts(selection)
           && satisfiesFreeDays(selection, prefs);
@@ -75,7 +81,15 @@
 
       function offeringConstraintIssues(chosen, subjectCode, prefs) {
         const issues = [];
-        if (offeringStatus(prefs, subjectCode, chosen.section) === "full") {
+        const status = offeringStatus(prefs, subjectCode, chosen.section);
+        if (status === "unavailable") {
+          issues.push({
+            type: "unavailable",
+            group: "section",
+            subjects: [subjectCode],
+            message: PORTAL_UNAVAILABLE[offeringKey(subjectCode, chosen.section)] || `${chosen.section} is marked Unavailable.`
+          });
+        } else if (status === "full") {
           issues.push({
             type: "full",
             group: "section",
@@ -136,7 +150,9 @@
           if (issue) reasons.push(issue);
         }
         let state = "available";
-        if (reasons.some(issue => issue.type === "full")) {
+        if (reasons.some(issue => issue.type === "unavailable")) {
+          state = "unavailable";
+        } else if (reasons.some(issue => issue.type === "full")) {
           state = "full";
         } else if (reasons.some(issue => issue.type === "overlap")) {
           state = "conflict";
@@ -318,7 +334,7 @@
         for (const subject of SUBJECTS) {
           const lockedSection = prefs.locks[subject.code];
           options[subject.code] = offerings[subject.code]
-            .filter(item => offeringStatus(prefs, subject.code, item.section) !== "full")
+            .filter(item => !offeringIsBlocked(prefs, subject.code, item.section))
             .filter(item => !lockedSection || item.section === lockedSection)
             .filter(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)));
         }
@@ -362,7 +378,7 @@
         for (const subject of SUBJECTS) {
           const lockedSection = prefs.locks[subject.code];
           options[subject.code] = offerings[subject.code]
-            .filter(item => offeringStatus(prefs, subject.code, item.section) !== "full")
+            .filter(item => !offeringIsBlocked(prefs, subject.code, item.section))
             .filter(item => !lockedSection || item.section === lockedSection)
             .filter(item => item.meetings.every(meeting => meeting.day !== day))
             .filter(item => item.meetings.every(meeting => meetingAllowed(meeting, prefs)));
@@ -425,6 +441,7 @@
     sectionRisk,
     offeringKey,
     offeringStatus,
+    offeringIsBlocked,
     timeWindowFor,
     meetingAllowed,
     overlaps,

@@ -43,12 +43,25 @@ or Brave. The app works without an internet connection.
 - **Available** uses a section normally.
 - **Avoid** keeps a section as a backup but does not recommend it first.
 - **Full** removes only that subject and block combination.
+- **Unavailable** removes an offering the portal will not let you choose. Pink
+  rows captured from the portal are recorded this way and cannot be restored by
+  older saved browser settings.
+- The dedicated **Availability** panel can apply Available, Avoid, Full, or
+  Unavailable to one course offering or every editable course in an entire
+  block. Active rules are listed with Remove buttons; portal-recorded rules are
+  shown as pinned.
 - **Lock** keeps a subject unchanged when generating again.
 - **Demand risk** lets you add or remove any block and set its risk from 1–10.
 - **Most flexible day** recalculates when an individual offering is marked Full.
 - Hover a timetable class to highlight all meetings for that subject.
 - Click a timetable class to switch, lock, avoid, or mark that subject offering Full.
 - Press **Save** above the timetable to create or update a local version.
+- Every complete valid timetable is also cached automatically as **Latest
+  schedule**. The app still opens empty; use **Load previous** when you want to
+  restore it.
+- **Choose manually** starts with an empty timetable and clears protected-day
+  and allowed-time rules so every portal-available offering can be considered.
+  Officially unavailable and Full offerings remain blocked.
 - Open **Saved schedules** to rename, copy, reopen, export, or delete a version.
 - **Download PNG** saves the timetable currently on screen as an image.
 - Use **Undo** or `Ctrl+Z` to reverse a change.

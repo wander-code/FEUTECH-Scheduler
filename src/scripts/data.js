@@ -4,13 +4,26 @@
       const SECTIONS = ["TN41", "TN42", "TN43", "TN44", "TN45", "TN46", "TN47", "TN48", "TN49", "TS41"];
       const FREE_DAY_CHOICES = ["Monday", "Wednesday", "Thursday", "Saturday"];
 
+      // Pink rows in the August 19, 2026 FEU enrollment screenshots. These are
+      // source-level facts, not user preferences, so saved browser settings must
+      // never turn them back into selectable offerings.
+      const PORTAL_UNAVAILABLE = {
+        "CS0037|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "CS0039|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "CS0081|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "GED0047|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "GED0049|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "GED0065|TN42": "Shown unavailable in the FEU enrollment portal.",
+        "GED0065|TN46": "Shown unavailable in the FEU enrollment portal."
+      };
+
       const SUBJECTS = [
-        { code: "GED0047", short: "Foreign Language", key: "foreign", room: "F612" },
-        { code: "CS0037", short: "Social Issues", key: "social", room: "E603" },
-        { code: "GED0065", short: "Environmental Science", key: "environment", room: "Online" },
-        { code: "GED0049", short: "Life and Works of Rizal", key: "rizal", room: "Online" },
-        { code: "CS0081", short: "Cybersecurity Essentials", key: "cyber", room: "Online" },
-        { code: "CS0039", short: "CS Project 2", key: "project", room: "Hybrid" }
+        { code: "GED0047", short: "Foreign Language", name: "Foreign Language", key: "foreign", room: "F612" },
+        { code: "CS0037", short: "Social Issues", name: "Social Issues and Professional Practice", key: "social", room: "E603" },
+        { code: "GED0065", short: "Environmental Science", name: "Environmental Science", key: "environment", room: "Online" },
+        { code: "GED0049", short: "Life and Works of Rizal", name: "Life and Works of Rizal", key: "rizal", room: "Online" },
+        { code: "CS0081", short: "Cybersecurity Essentials", name: "CS Elective - Introduction to Cybersecurity and Cybersecurity Essentials", key: "cyber", room: "Online" },
+        { code: "CS0039", short: "CS Project 2", name: "CS Project 2", key: "project", room: "Hybrid" }
       ];
 
       const byCode = Object.fromEntries(SUBJECTS.map(subject => [subject.code, subject]));
@@ -109,6 +122,6 @@
 
   globalThis.FEUScheduler = globalThis.FEUScheduler || {};
   globalThis.FEUScheduler.data = {
-    DAYS, SECTIONS, FREE_DAY_CHOICES, SUBJECTS, byCode, BLOCKS, offerings
+    DAYS, SECTIONS, FREE_DAY_CHOICES, PORTAL_UNAVAILABLE, SUBJECTS, byCode, BLOCKS, offerings
   };
 })();

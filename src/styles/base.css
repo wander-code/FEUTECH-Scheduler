@@ -447,6 +447,14 @@
       line-height: 1.18;
     }
 
+    .class-block .class-course {
+      display: block;
+      margin-top: 2px;
+      font-size: .56rem;
+      font-weight: 800;
+      opacity: .82;
+    }
+
     .class-block .class-meta {
       display: block;
       margin-top: 2px;

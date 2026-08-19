@@ -1,12 +1,13 @@
 (() => {
   "use strict";
   const {
-    DAYS, SECTIONS, FREE_DAY_CHOICES, SUBJECTS, offerings
+    DAYS, SECTIONS, FREE_DAY_CHOICES, PORTAL_UNAVAILABLE, SUBJECTS, offerings
   } = globalThis.FEUScheduler.data;
   const {
     sectionRisk,
     offeringKey,
     offeringStatus,
+    offeringIsBlocked,
     validateManualSelection,
     manualOptionAvailability,
     calculateMetrics,
@@ -19,12 +20,17 @@
 
       const STORAGE_KEY = "feutech-scheduler-v1";
       const SAVED_SCHEDULES_KEY = "feutech-scheduler-saved-v1";
+      const LATEST_SCHEDULE_KEY = "feutech-scheduler-latest-v1";
       const THEME_KEY = "feutech-scheduler-theme";
       const TIME_OPTIONS = [7, 9, 11, 13, 15, 17, 19, 21];
 
+      function enforcePortalAvailability(statuses = {}) {
+        return { ...statuses, ...Object.fromEntries(Object.keys(PORTAL_UNAVAILABLE).map(key => [key, "unavailable"])) };
+      }
+
       function defaultPreferences() {
         return {
-          schemaVersion: 3,
+          schemaVersion: 4,
           freeDays: [],
           timeMode: "grouped",
           groupedTimes: {
@@ -36,9 +42,9 @@
             { start: day === "Tuesday" || day === "Friday" ? 9 : 11, end: 19 }
           ])),
           risks: { TN45: 9, TN48: 9 },
-          statuses: Object.fromEntries(SUBJECTS.flatMap(subject =>
+          statuses: enforcePortalAvailability(Object.fromEntries(SUBJECTS.flatMap(subject =>
             offerings[subject.code].map(option => [offeringKey(subject.code, option.section), "available"])
-          )),
+          ))),
           locks: {},
           collapsed: {},
           panelHeights: {},
@@ -72,6 +78,7 @@
         fireworks: document.getElementById("fireworks"),
         undoButton: document.getElementById("undoButton"),
         resetButton: document.getElementById("resetButton"),
+        loadLatestButton: document.getElementById("loadLatestButton"),
         generateButton: document.getElementById("generateButton"),
         generateControl: document.getElementById("generateControl"),
         generateMenuButton: document.getElementById("generateMenuButton"),
@@ -79,6 +86,7 @@
         shuffleRemainingButton: document.getElementById("shuffleRemainingButton"),
         applyPreferencesButton: document.getElementById("applyPreferencesButton"),
         generationStatus: document.getElementById("generationStatus"),
+        portalAvailabilitySummary: document.getElementById("portalAvailabilitySummary"),
         calendarShell: document.getElementById("calendarShell"),
         boardEditor: document.getElementById("boardEditor"),
         scheduleMetrics: document.getElementById("scheduleMetrics"),
@@ -97,6 +105,13 @@
         groupedTimes: document.getElementById("groupedTimes"),
         dailyTimes: document.getElementById("dailyTimes"),
         manualBuilder: document.getElementById("manualBuilder"),
+        availabilityScope: document.getElementById("availabilityScope"),
+        availabilitySection: document.getElementById("availabilitySection"),
+        availabilitySubjectRow: document.getElementById("availabilitySubjectRow"),
+        availabilitySubject: document.getElementById("availabilitySubject"),
+        availabilityStatus: document.getElementById("availabilityStatus"),
+        applyAvailability: document.getElementById("applyAvailability"),
+        availabilityRules: document.getElementById("availabilityRules"),
         guidanceContent: document.getElementById("guidanceContent"),
         riskControls: document.getElementById("riskControls"),
         riskBlockSelect: document.getElementById("riskBlockSelect"),
@@ -116,13 +131,31 @@
           .replaceAll('"', "&quot;");
       }
 
-      function displayHour(hour) {
+      function displayClock(hour, minute = 0) {
         const suffix = hour >= 12 ? "PM" : "AM";
-        return `${hour % 12 || 12}:00 ${suffix}`;
+        return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${suffix}`;
+      }
+
+      function displayHour(hour) {
+        return displayClock(hour);
+      }
+
+      function displayMeetingTime(meeting) {
+        return `${displayClock(meeting.start)}–${displayClock(meeting.end - 1, 50)}`;
       }
 
       function displayMeeting(meeting) {
-        return `${meeting.day.slice(0,3)} ${displayHour(meeting.start).replace(":00 "," ")}–${displayHour(meeting.end).replace(":00 "," ")}`;
+        return `${meeting.day} ${displayMeetingTime(meeting)}`;
+      }
+
+      function meetingRowsMarkup(meetings) {
+        return `<div class="manual-meeting-list" aria-label="Meeting times">
+          ${meetings.map(meeting => `
+            <div class="manual-meeting-row">
+              <strong>${safeText(meeting.day)}</strong>
+              <time>${safeText(displayMeetingTime(meeting))}</time>
+            </div>`).join("")}
+        </div>`;
       }
 
       function timeOptionMarkup(selected) {
@@ -224,7 +257,7 @@
             risks: saved.schemaVersion >= 3 && saved.risks
               ? saved.risks
               : { ...defaults.risks, ...(saved.risks || {}) },
-            statuses: Object.fromEntries(SUBJECTS.flatMap(subject =>
+            statuses: enforcePortalAvailability(Object.fromEntries(SUBJECTS.flatMap(subject =>
               offerings[subject.code].map(option => {
                 const key = offeringKey(subject.code, option.section);
                 const savedStatus = saved.schemaVersion >= 3
@@ -232,12 +265,12 @@
                   : savedStatuses[option.section];
                 return [
                   key,
-                  ["available", "avoid", "full"].includes(savedStatus)
+                  ["available", "avoid", "full", "unavailable"].includes(savedStatus)
                     ? savedStatus
                     : defaults.statuses[key]
                 ];
               })
-            )),
+            ))),
             locks: saved.locks || {},
             collapsed: saved.collapsed || {},
             panelHeights: saved.panelHeights || {},
@@ -290,6 +323,75 @@
           selection,
           prefs: record.prefs && typeof record.prefs === "object" ? record.prefs : {}
         };
+      }
+
+      function readLatestSchedule() {
+        try {
+          const record = JSON.parse(localStorage.getItem(LATEST_SCHEDULE_KEY) || "null");
+          return normalizeSavedSchedule(record, 0);
+        } catch {
+          return null;
+        }
+      }
+
+      function updateLatestScheduleAction() {
+        const latest = readLatestSchedule();
+        ui.loadLatestButton.disabled = !latest;
+        ui.loadLatestButton.title = latest
+          ? `Load the latest schedule cached ${formatSavedDate(latest.updatedAt)}`
+          : "A complete schedule will be cached automatically after you build one";
+      }
+
+      function cacheLatestSchedule(candidate = currentCandidate()) {
+        if (!candidate || candidate.partial || candidate.invalid || candidate.selection.length !== SUBJECTS.length) return false;
+        const validation = validateManualSelection(currentSelectionMap(candidate), appState.prefs);
+        if (!validation.valid) return false;
+        try {
+          const selection = currentSelectionMap(candidate);
+          const prefs = savedPreferenceSnapshot();
+          const existing = readLatestSchedule();
+          if (existing
+            && JSON.stringify(existing.selection) === JSON.stringify(selection)
+            && JSON.stringify(existing.prefs) === JSON.stringify(prefs)) {
+            updateLatestScheduleAction();
+            return true;
+          }
+          const now = new Date().toISOString();
+          localStorage.setItem(LATEST_SCHEDULE_KEY, JSON.stringify({
+            id: "latest-schedule",
+            name: "Latest schedule",
+            createdAt: existing?.createdAt || now,
+            updatedAt: now,
+            selection,
+            prefs
+          }));
+          updateLatestScheduleAction();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function migrateLastSelectionToLatest() {
+        if (readLatestSchedule()) return false;
+        const selection = validSavedSelection(appState.prefs.lastSelection);
+        if (Object.keys(selection).length !== SUBJECTS.length) return false;
+        const validation = validateManualSelection(selection, appState.prefs);
+        if (!validation.valid) return false;
+        try {
+          const now = new Date().toISOString();
+          localStorage.setItem(LATEST_SCHEDULE_KEY, JSON.stringify({
+            id: "latest-schedule",
+            name: "Latest schedule",
+            createdAt: now,
+            updatedAt: now,
+            selection,
+            prefs: savedPreferenceSnapshot()
+          }));
+          return true;
+        } catch {
+          return false;
+        }
       }
 
       function loadSavedSchedules() {
@@ -429,6 +531,7 @@
         renderSavedSchedules();
         renderPreferenceSummary();
         renderManualBuilder();
+        renderAvailabilityManager();
         renderBoardEditor(currentCandidate());
         savePreferences();
       }
@@ -438,10 +541,17 @@
           ? appState.prefs.freeDays.map(day => day.slice(0, 3)).join(" + ")
           : "Auto · fewest class days";
         const lockLabels = Object.entries(appState.prefs.locks).map(([subject, section]) => `${subject} ${section}`);
-        const fullLabels = Object.entries(appState.prefs.statuses)
+        const effectiveStatuses = SUBJECTS.flatMap(subject => offerings[subject.code].map(option => {
+          const key = offeringKey(subject.code, option.section);
+          return [key, offeringStatus(appState.prefs, subject.code, option.section)];
+        }));
+        const fullLabels = effectiveStatuses
           .filter(([, status]) => status === "full")
           .map(([key]) => key.replace("|", " "));
-        const avoidLabels = Object.entries(appState.prefs.statuses)
+        const unavailableLabels = effectiveStatuses
+          .filter(([, status]) => status === "unavailable")
+          .map(([key]) => key.replace("|", " "));
+        const avoidLabels = effectiveStatuses
           .filter(([, status]) => status === "avoid")
           .map(([key]) => key.replace("|", " "));
         const riskLabels = Object.entries(appState.prefs.risks).map(([section, risk]) => `${section} (${risk})`);
@@ -449,6 +559,7 @@
           <div class="info-chip"><span>Protected days</span><strong title="${safeText(freeDays)}">${safeText(freeDays)}</strong></div>
           <div class="info-chip"><span>Time windows</span><strong>${appState.prefs.timeMode === "daily" ? "Per weekday" : "Grouped days"}</strong></div>
           <div class="info-chip"><span>Locked subjects</span><strong title="${safeText(lockLabels.join(", "))}">${lockLabels.length ? safeText(lockLabels.join(", ")) : "None"}</strong></div>
+          <div class="info-chip"><span>Portal unavailable</span><strong title="${safeText(unavailableLabels.join(", "))}">${unavailableLabels.length ? safeText(unavailableLabels.join(", ")) : "None"}</strong></div>
           <div class="info-chip"><span>Full offerings</span><strong title="${safeText(fullLabels.join(", "))}">${fullLabels.length ? safeText(fullLabels.join(", ")) : "None"}</strong></div>
           <div class="info-chip"><span>Avoid offerings</span><strong title="${safeText(avoidLabels.join(", "))}">${avoidLabels.length ? safeText(avoidLabels.join(", ")) : "None"}</strong></div>
           <div class="info-chip"><span>Demand risk</span><strong title="${safeText(riskLabels.join(", "))}">${riskLabels.length ? safeText(riskLabels.join(", ")) : "None"}</strong></div>`;
@@ -458,10 +569,10 @@
       let dayAdvisorCacheKey = "";
       let dayAdvisorCache = [];
       function renderDayOffAdvisor() {
-        const hardStatus = Object.fromEntries(Object.entries(appState.prefs.statuses).map(([key, status]) => [
-          key,
-          status === "full" ? "full" : "usable"
-        ]));
+        const hardStatus = Object.fromEntries(SUBJECTS.flatMap(subject => offerings[subject.code].map(option => {
+          const key = offeringKey(subject.code, option.section);
+          return [key, offeringIsBlocked(appState.prefs, subject.code, option.section) ? "blocked" : "usable"];
+        })));
         const cacheKey = JSON.stringify({
           timeMode: appState.prefs.timeMode,
           groupedTimes: appState.prefs.groupedTimes,
@@ -526,13 +637,37 @@
         const fullOfferings = Object.entries(appState.prefs.statuses)
           .filter(([, status]) => status === "full")
           .map(([key]) => key.replace("|", " "));
+        const unavailableOfferings = Object.keys(PORTAL_UNAVAILABLE).map(key => key.replace("|", " "));
         const locks = Object.entries(appState.prefs.locks).map(([subject, section]) => `${subject} → ${section}`);
         return [
           `Protected days: ${protectedDays}`,
           `Time mode: ${appState.prefs.timeMode === "daily" ? "per weekday" : "grouped"}`,
+          `Portal unavailable: ${unavailableOfferings.join(", ") || "none"}`,
           `Full offerings: ${fullOfferings.length ? fullOfferings.join(", ") : "none"}`,
           `Locks: ${locks.length ? locks.join(", ") : "none"}`
         ];
+      }
+
+      function renderPortalAvailabilitySummary() {
+        const entries = Object.keys(PORTAL_UNAVAILABLE).map(key => {
+          const [subjectCode, section] = key.split("|");
+          return { subjectCode, section };
+        });
+        const bySection = entries.reduce((groups, entry) => {
+          (groups[entry.section] ||= []).push(entry);
+          return groups;
+        }, {});
+        const labels = Object.entries(bySection).map(([section, items]) => {
+          if (items.length === SUBJECTS.length) return `${section}: all subjects`;
+          return items.map(item => {
+            const subject = SUBJECTS.find(candidate => candidate.code === item.subjectCode);
+            return `${item.subjectCode} ${subject?.short || ""} · ${section}`.trim();
+          }).join(", ");
+        });
+        ui.portalAvailabilitySummary.innerHTML = `
+          <strong>Portal availability applied</strong>
+          ${labels.map(label => `<span>${safeText(label)}</span>`).join("")}
+          <small>These choices are excluded from schedules and backups.</small>`;
       }
 
       function createCalendar(candidate) {
@@ -559,10 +694,11 @@
             <button class="class-block ${subject.key} ${extraClass}" type="button"
               data-subject="${subject.code}" data-section="${offering.section}"
               style="grid-column:${col};grid-row:${rowStart}/${rowEnd}"
-              aria-label="${safeText(subject.short)} ${offering.section}, ${safeText(displayMeeting(meeting))}. Click to customize."
-              title="Click to customize ${safeText(subject.short)}">
+              aria-label="${subject.code} ${safeText(subject.name)} ${offering.section}, ${safeText(displayMeeting(meeting))}. Click to customize."
+              title="Click to customize ${subject.code} · ${safeText(subject.name)}">
               <strong>${safeText(subject.short)}</strong>
-              <span>${safeText(offering.section)} · ${displayHour(meeting.start).replace(":00 "," ")}–${displayHour(meeting.end).replace(":00 "," ")}</span>
+              <span class="class-course">${subject.code} · ${safeText(offering.section)}</span>
+              <span>${safeText(displayMeetingTime(meeting))}</span>
               <span class="class-meta">${safeText(meeting.room)}</span>
             </button>`;
         }
@@ -664,6 +800,7 @@
 
       function availabilityLabel(state) {
         return {
+          unavailable: "Portal unavailable",
           full: "Full",
           conflict: "Conflict",
           locked: "Locked",
@@ -682,6 +819,86 @@
           : "Selectable under every active constraint.";
       }
 
+      function statusDisplayName(status) {
+        return {
+          available: "Available",
+          avoid: "Avoid",
+          full: "Full",
+          unavailable: "Unavailable"
+        }[status] || status;
+      }
+
+      function initializeAvailabilityManager() {
+        if (!ui.availabilityScope.value) ui.availabilityScope.value = "course";
+        if (!ui.availabilityStatus.value) ui.availabilityStatus.value = "full";
+        ui.availabilitySection.innerHTML = SECTIONS.map(section => `<option value="${section}">${section}</option>`).join("");
+        ui.availabilitySubject.innerHTML = SUBJECTS.map(subject =>
+          `<option value="${subject.code}">${subject.code} · ${safeText(subject.short)}</option>`
+        ).join("");
+        if (!SECTIONS.includes(ui.availabilitySection.value)) ui.availabilitySection.value = SECTIONS[0];
+        if (!SUBJECTS.some(subject => subject.code === ui.availabilitySubject.value)) ui.availabilitySubject.value = SUBJECTS[0].code;
+        renderAvailabilityManager();
+      }
+
+      function renderAvailabilityManager() {
+        const scope = ui.availabilityScope.value || "course";
+        const section = ui.availabilitySection.value || SECTIONS[0];
+        const subjectCode = ui.availabilitySubject.value || SUBJECTS[0].code;
+        const selectedKey = offeringKey(subjectCode, section);
+        const portalProtected = scope === "course" && Boolean(PORTAL_UNAVAILABLE[selectedKey]);
+        const editableInBlock = SUBJECTS.filter(subject => !PORTAL_UNAVAILABLE[offeringKey(subject.code, section)]).length;
+        ui.availabilitySubjectRow.hidden = scope === "block";
+        if (portalProtected) ui.availabilityStatus.value = "unavailable";
+        ui.availabilityStatus.disabled = portalProtected;
+        ui.applyAvailability.disabled = portalProtected || (scope === "block" && editableInBlock === 0);
+        ui.applyAvailability.textContent = portalProtected
+          ? "Recorded by portal"
+          : scope === "block"
+            ? `Apply to ${editableInBlock} editable course${editableInBlock === 1 ? "" : "s"}`
+            : "Apply to course";
+
+        const portalEntries = Object.keys(PORTAL_UNAVAILABLE).map(key => {
+          const [course, block] = key.split("|");
+          return { course, block };
+        });
+        const portalByBlock = portalEntries.reduce((groups, entry) => {
+          (groups[entry.block] ||= []).push(entry.course);
+          return groups;
+        }, {});
+        const portalMarkup = Object.entries(portalByBlock).map(([block, courses]) => {
+          const label = courses.length === SUBJECTS.length
+            ? `${block} · All courses`
+            : courses.map(course => `${course} · ${block}`).join(", ");
+          return `<div class="availability-rule portal"><span><strong>${safeText(label)}</strong><small>Recorded from FEU portal</small></span><em>Portal unavailable</em><span class="rule-pinned">Pinned</span></div>`;
+        }).join("");
+
+        const userEntries = Object.entries(appState.prefs.statuses)
+          .filter(([key, status]) => status !== "available" && !PORTAL_UNAVAILABLE[key])
+          .map(([key, status]) => {
+            const [course, block] = key.split("|");
+            return { key, course, block, status };
+          });
+        const grouped = userEntries.reduce((groups, entry) => {
+          const key = `${entry.block}|${entry.status}`;
+          (groups[key] ||= []).push(entry);
+          return groups;
+        }, {});
+        const userMarkup = Object.values(grouped).flatMap(entries => {
+          const blockEditableCount = SUBJECTS.filter(subject => !PORTAL_UNAVAILABLE[offeringKey(subject.code, entries[0].block)]).length;
+          if (entries.length === blockEditableCount) {
+            const { block, status } = entries[0];
+            return [`<div class="availability-rule" data-status="${status}"><span><strong>${block} · Entire editable block</strong><small>Applies to ${entries.length} courses</small></span><em>${statusDisplayName(status)}</em><button type="button" data-clear-block="${block}">Remove</button></div>`];
+          }
+          return entries.map(entry => {
+            const subject = SUBJECTS.find(item => item.code === entry.course);
+            return `<div class="availability-rule" data-status="${entry.status}"><span><strong>${entry.course} · ${entry.block}</strong><small>${safeText(subject?.short || entry.course)}</small></span><em>${statusDisplayName(entry.status)}</em><button type="button" data-clear-offering="${entry.key}">Remove</button></div>`;
+          });
+        }).join("");
+        ui.availabilityRules.innerHTML = `
+          <div class="availability-rules-head"><strong>Current availability rules</strong><span>${portalEntries.length + userEntries.length} affected offering${portalEntries.length + userEntries.length === 1 ? "" : "s"}</span></div>
+          ${portalMarkup}${userMarkup || '<div class="availability-rules-empty">No personal Full, Unavailable, or Avoid rules yet.</div>'}`;
+      }
+
       function renderBoardEditor(candidate) {
         const subjectCode = appState.activeBoardSubject;
         const subject = SUBJECTS.find(item => item.code === subjectCode);
@@ -695,6 +912,7 @@
         const locked = appState.prefs.locks[subjectCode] === selected.section;
         const alternatives = compatibleAlternatives(candidate, subjectCode, appState.prefs);
         const status = offeringStatus(appState.prefs, subjectCode, selected.section);
+        const portalUnavailable = Boolean(PORTAL_UNAVAILABLE[offeringKey(subjectCode, selected.section)]);
         const selectionMap = currentSelectionMap(candidate);
         const blockedChoices = offerings[subjectCode]
           .filter(option => option.section !== selected.section)
@@ -724,9 +942,10 @@
             <button class="mini-icon" type="button" data-board-action="next" ${locked || !alternatives.length ? "disabled" : ""}>→</button>
           </div>
           <div class="board-editor-actions">
-            <button class="compact-button" type="button" data-board-action="lock">${locked ? "Unlock" : "Lock"}</button>
-            <button class="compact-button" type="button" data-board-action="avoid">${status === "avoid" ? "Make available" : "Avoid"}</button>
-            <button class="compact-button" type="button" data-board-action="full">Mark Full</button>
+            <button class="compact-button" type="button" data-board-action="lock" ${portalUnavailable ? "disabled" : ""}>${locked ? "Unlock" : "Lock"}</button>
+            <button class="compact-button" type="button" data-board-action="avoid" ${portalUnavailable ? "disabled" : ""}>${status === "avoid" ? "Make available" : "Avoid"}</button>
+            <button class="compact-button" type="button" data-board-action="full" ${portalUnavailable ? "disabled" : ""}>Mark Full</button>
+            <button class="compact-button" type="button" data-board-action="unavailable" ${portalUnavailable ? "disabled" : ""}>Mark unavailable</button>
           </div>
           ${blockedChoices.length ? `
             <div class="board-blocked-list">
@@ -736,7 +955,7 @@
                   ${item.option.section} · ${availabilityLabel(item.availability.state)}
                 </span>`).join("")}
             </div>` : ""}
-          <p class="board-editor-note">${alternatives.length} compatible one-subject swap${alternatives.length === 1 ? "" : "s"}. Changes appear immediately. Avoid and Full apply only to ${subjectCode} ${selected.section}.</p>`;
+          <p class="board-editor-note">${alternatives.length} compatible one-subject swap${alternatives.length === 1 ? "" : "s"}. Changes appear immediately. Full means no seats; Unavailable means the portal will not let you choose that offering.</p>`;
       }
 
       function renderManualBuilder(candidate = currentCandidate()) {
@@ -768,9 +987,9 @@
           return `
             <section class="manual-subject ${subjectIssues.length ? "has-issue" : ""}">
               <div class="manual-subject-head">
-                <button class="manual-subject-toggle" type="button" data-manual-toggle="${subject.code}" aria-expanded="${open}">
+                <button class="manual-subject-toggle" type="button" data-manual-toggle="${subject.code}" aria-expanded="${open}" aria-label="${subject.code} ${safeText(subject.name)}">
                   <span class="subject-dot ${subject.key}"></span>
-                  <span class="manual-subject-name"><strong>${safeText(subject.short)}</strong><small>${subject.code}</small></span>
+                  <span class="manual-subject-name"><strong>${safeText(subject.name)}</strong><small>${subject.code}</small></span>
                   <span class="manual-subject-selection">
                     <strong>${selectedOffering ? selectedOffering.section : "Not selected"}</strong>
                     <small>${subjectIssues.length ? `${subjectIssues.length} issue${subjectIssues.length === 1 ? "" : "s"}` : selectedOffering ? "Fits current rules" : "Choose a section"}</small>
@@ -795,13 +1014,13 @@
                           aria-pressed="${selected}" title="${safeText(reason)}"
                           ${!availability.allowed || selected ? "disabled" : ""}>
                           <span><strong>${option.section}</strong><em>${selected ? "Selected" : availabilityLabel(availability.state)}</em></span>
-                          <small>${safeText(option.meetings.map(displayMeeting).join(" · "))}</small>
+                          ${meetingRowsMarkup(option.meetings)}
                           <small class="manual-option-reason">${safeText(reason)}</small>
                         </button>
                         <label class="offering-status-control">
-                          <span>${subject.code} ${option.section}</span>
-                          <select data-offering-status="${subject.code}" data-section="${option.section}" aria-label="${subject.code} ${option.section} availability">
-                            ${[["available", "Available"], ["avoid", "Avoid"], ["full", "Full"]].map(([value, label]) =>
+                          <span><strong>Availability</strong><small>${subject.code} · ${safeText(subject.short)} · ${option.section}</small></span>
+                          <select data-offering-status="${subject.code}" data-section="${option.section}" aria-label="${subject.code} ${safeText(subject.name)} ${option.section} availability" ${PORTAL_UNAVAILABLE[offeringKey(subject.code, option.section)] ? "disabled title=\"Recorded from the FEU portal screenshot\"" : ""}>
+                            ${[["available", "Available"], ["avoid", "Avoid"], ["full", "Full"], ["unavailable", "Unavailable"]].map(([value, label]) =>
                               `<option value="${value}" ${status === value ? "selected" : ""}>${label}</option>`
                             ).join("")}
                           </select>
@@ -840,15 +1059,28 @@
       }
 
       function renderSavedSchedules() {
+        const latest = readLatestSchedule();
+        const latestMarkup = latest ? `
+          <article class="saved-schedule-item latest" data-saved-id="latest-schedule">
+            <div class="saved-schedule-heading">
+              <strong>Latest schedule</strong>
+              <span class="saved-version-badge">Auto-cached</span>
+            </div>
+            <p>${safeText(savedScheduleSummary(latest))}</p>
+            <small>${safeText(formatSavedDate(latest.updatedAt))}</small>
+            <div class="saved-schedule-actions">
+              <button type="button" data-saved-action="latest">Load previous</button>
+            </div>
+          </article>` : "";
         if (!appState.savedSchedules.length) {
-          ui.savedScheduleList.innerHTML = `
+          ui.savedScheduleList.innerHTML = latestMarkup + `
             <div class="saved-schedule-empty">
               <strong>No saved versions yet</strong>
-              <span>Build a schedule, then press Save above the timetable.</span>
+              <span>${latest ? "The latest schedule is cached automatically. Press Save above the timetable for named versions." : "Build a schedule, then press Save above the timetable."}</span>
             </div>`;
           return;
         }
-        ui.savedScheduleList.innerHTML = appState.savedSchedules.map(record => {
+        ui.savedScheduleList.innerHTML = latestMarkup + appState.savedSchedules.map(record => {
           const active = record.id === appState.activeSavedId;
           return `
             <article class="saved-schedule-item ${active ? "active" : ""}" data-saved-id="${safeText(record.id)}">
@@ -940,9 +1172,34 @@
             { ...defaults.dailyTimes[day], ...(snapshot.dailyTimes?.[day] || {}) }
           ])),
           risks: { ...(snapshot.risks || defaults.risks) },
-          statuses: { ...defaults.statuses, ...(snapshot.statuses || {}) },
+          statuses: enforcePortalAvailability({ ...defaults.statuses, ...(snapshot.statuses || {}) }),
           locks: { ...(snapshot.locks || {}) }
         };
+      }
+
+      function loadLatestSchedule() {
+        const latest = readLatestSchedule();
+        if (!latest) {
+          showToast("No previous complete schedule has been cached yet.");
+          return;
+        }
+        if (currentCandidate()) pushHistory();
+        restoreSavedPreferences(latest.prefs);
+        const selection = validSavedSelection(latest.selection);
+        const result = validateManualSelection(selection, appState.prefs);
+        syncCandidateFromDraft(selection, result.issues.length > 0);
+        appState.prefs.lastSelection = { ...selection };
+        appState.activeSavedId = null;
+        appState.savedDirty = false;
+        appState.activeBoardSubject = null;
+        appState.manualOpenSubject = null;
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        syncPreferenceControls();
+        initPanels();
+        savePreferences();
+        renderApp();
+        showToast(result.valid ? "Latest schedule loaded." : "Latest schedule loaded; review its highlighted conflicts.");
       }
 
       function openSavedSchedule(id) {
@@ -1145,7 +1402,7 @@
             context.font = "700 16px system-ui, sans-serif";
             context.fillText(`${item.subject} · ${item.section}`, x + 12, y + 51);
             context.font = "600 14px system-ui, sans-serif";
-            context.fillText(`${displayHour(meeting.start)}–${displayHour(meeting.end)} · ${meeting.room}`, x + 12, y + 72);
+            context.fillText(`${displayMeetingTime(meeting)} · ${meeting.room}`, x + 12, y + 72);
             context.restore();
           });
         });
@@ -1174,6 +1431,10 @@
 
       function renderApp() {
         const candidate = currentCandidate();
+        if (candidate) cacheLatestSchedule(candidate);
+        updateLatestScheduleAction();
+        renderPortalAvailabilitySummary();
+        renderAvailabilityManager();
         renderOptionControls();
         renderMetrics(candidate);
         renderGuidance(candidate);
@@ -1201,15 +1462,19 @@
               <div class="empty-stage"><div>
                 <span class="empty-eyebrow">Start empty</span>
                 <h2>Choose your path</h2>
-                <p>Manual choices appear immediately and lock automatically. Generate starts from the active constraints and fills every subject.</p>
+                <p>Generate uses your current constraints. Manual mode clears day and time rules first. Load previous restores only when you ask for it.</p>
                 <div class="empty-paths">
                   <button class="empty-path" type="button" data-empty-action="manual">
                     <strong>Choose manually</strong>
-                    <span>Open Make a schedule and pick sections yourself</span>
+                    <span>Clear day/time constraints, then pick sections yourself</span>
                   </button>
                   <button class="empty-path primary" type="button" data-empty-action="generate">
                     <strong>Generate schedule</strong>
                     <span>Build a complete valid timetable automatically</span>
+                  </button>
+                  <button class="empty-path" type="button" data-empty-action="latest" ${readLatestSchedule() ? "" : "disabled"}>
+                    <strong>Load previous</strong>
+                    <span>${readLatestSchedule() ? "Restore the latest automatically cached schedule" : "Available after you complete your first schedule"}</span>
                   </button>
                 </div>
               </div></div>`;
@@ -1310,8 +1575,8 @@
           showToast("Select a section before locking this subject.");
           return;
         }
-        if (offeringStatus(appState.prefs, subjectCode, section) === "full") {
-          showToast(`${subjectCode} ${section} is Full and cannot be locked.`);
+        if (offeringIsBlocked(appState.prefs, subjectCode, section)) {
+          showToast(`${subjectCode} ${section} is unavailable and cannot be locked.`);
           return;
         }
         pushHistory();
@@ -1333,16 +1598,52 @@
 
       function setOfferingStatus(subjectCode, section, status) {
         const key = offeringKey(subjectCode, section);
+        if (PORTAL_UNAVAILABLE[key]) {
+          showToast(`${subjectCode} ${section} is recorded as unavailable in the FEU portal.`);
+          return;
+        }
         if (!section || appState.prefs.statuses[key] === status) return;
         pushHistory();
         appState.prefs.statuses[key] = status;
         let clearedLock = false;
-        if (status === "full" && appState.prefs.locks[subjectCode] === section) {
+        if (["full", "unavailable"].includes(status) && appState.prefs.locks[subjectCode] === section) {
           delete appState.prefs.locks[subjectCode];
           clearedLock = true;
         }
-        markDirty(`${subjectCode} ${section} marked ${status}.${clearedLock ? " Its conflicting lock was cleared." : ""} Apply keeps the current sections; Fill or Shuffle recalculates unlocked subjects.`);
+        markDirty(`${subjectCode} ${section} marked ${status}.${clearedLock ? " Its conflicting lock was cleared." : ""} Fill or Shuffle will recalculate without it.`);
         renderApp();
+      }
+
+      function setBlockStatus(section, status) {
+        if (!SECTIONS.includes(section) || !["available", "avoid", "full", "unavailable"].includes(status)) return;
+        const editableSubjects = SUBJECTS.filter(subject => !PORTAL_UNAVAILABLE[offeringKey(subject.code, section)]);
+        const changed = editableSubjects.filter(subject => appState.prefs.statuses[offeringKey(subject.code, section)] !== status);
+        if (!changed.length) {
+          showToast(editableSubjects.length ? `${section} is already marked ${status}.` : `${section} is protected by portal availability data.`);
+          return;
+        }
+        pushHistory();
+        let clearedLocks = 0;
+        for (const subject of changed) {
+          appState.prefs.statuses[offeringKey(subject.code, section)] = status;
+          if (["full", "unavailable"].includes(status) && appState.prefs.locks[subject.code] === section) {
+            delete appState.prefs.locks[subject.code];
+            clearedLocks++;
+          }
+        }
+        markDirty(`${section}: ${changed.length} course offering${changed.length === 1 ? "" : "s"} marked ${status}.${clearedLocks ? ` ${clearedLocks} conflicting lock${clearedLocks === 1 ? " was" : "s were"} cleared.` : ""} Fill or Shuffle will recalculate without blocked offerings.`);
+        renderApp();
+      }
+
+      function applyAvailabilityRule() {
+        const scope = ui.availabilityScope.value;
+        const section = ui.availabilitySection.value;
+        const status = ui.availabilityStatus.value;
+        if (scope === "block") {
+          setBlockStatus(section, status);
+        } else {
+          setOfferingStatus(ui.availabilitySubject.value, section, status);
+        }
       }
 
       function applyManualChoice(subjectCode, section) {
@@ -1489,6 +1790,44 @@
         showToast("Last change undone.");
       }
 
+      function startManualSchedule() {
+        const existing = currentCandidate();
+        if (existing) {
+          cacheLatestSchedule(existing);
+          pushHistory();
+        }
+        appState.prefs.freeDays = [];
+        appState.prefs.timeMode = "grouped";
+        appState.prefs.groupedTimes = {
+          tf: { start: 7, end: 21 },
+          other: { start: 7, end: 21 }
+        };
+        appState.prefs.dailyTimes = Object.fromEntries(DAYS.map(day => [day, { start: 7, end: 21 }]));
+        appState.prefs.locks = {};
+        appState.prefs.lastSelection = {};
+        appState.prefs.collapsed["manual-builder"] = false;
+        appState.manualDraft = {};
+        appState.manualOpenSubject = SUBJECTS[0].code;
+        appState.ranked = [];
+        appState.selectedIndex = 0;
+        appState.evaluatedCount = 0;
+        appState.activeBoardSubject = null;
+        appState.activeSavedId = null;
+        appState.savedDirty = false;
+        appState.dirty = false;
+        appState.generationAttempted = false;
+        syncPreferenceControls();
+        initPanels();
+        savePreferences();
+        renderApp();
+        requestAnimationFrame(() => {
+          const manualCard = document.querySelector('[data-panel="manual-builder"]');
+          manualCard?.scrollIntoView({ behavior: "smooth", block: "start" });
+          manualCard?.querySelector(".manual-subject-toggle")?.focus();
+        });
+        showToast("Manual mode started. Day and time constraints were cleared; portal availability remains enforced.");
+      }
+
       function resetPreferences() {
         pushHistory();
         appState.prefs = defaultPreferences();
@@ -1608,12 +1947,12 @@
           generateSchedules();
           return;
         }
+        if (emptyAction?.dataset.emptyAction === "latest") {
+          loadLatestSchedule();
+          return;
+        }
         if (emptyAction?.dataset.emptyAction === "manual") {
-          const manualCard = document.querySelector('[data-panel="manual-builder"]');
-          appState.prefs.collapsed["manual-builder"] = false;
-          initPanels();
-          manualCard?.scrollIntoView({ behavior: "smooth", block: "start" });
-          manualCard?.querySelector(".manual-subject-toggle")?.focus();
+          startManualSchedule();
           return;
         }
         const block = event.target.closest(".class-block");
@@ -1629,7 +1968,7 @@
         const hoverCard = document.getElementById("boardHoverCard");
         if (!hoverCard || !subject || !selected) return;
         const backups = candidate.fallbackMap[subjectCode]?.length || 0;
-        hoverCard.innerHTML = `<strong>${safeText(subject.short)} · ${selected.section}</strong><span>${selected.meetings.map(meeting => safeText(`${displayMeeting(meeting)} · ${meeting.room}`)).join("<br>")}</span><span>${backups} compatible swap${backups === 1 ? "" : "s"} · Click to customize</span>`;
+        hoverCard.innerHTML = `<strong>${subject.code} · ${safeText(subject.name)} · ${selected.section}</strong><span>${selected.meetings.map(meeting => safeText(`${displayMeeting(meeting)} · ${meeting.room}`)).join("<br>")}</span><span>${backups} compatible swap${backups === 1 ? "" : "s"} · Click to customize</span>`;
         hoverCard.hidden = false;
         ui.calendarShell.querySelectorAll(".class-block").forEach(block => {
           block.classList.toggle("subject-focused", block.dataset.subject === subjectCode);
@@ -1679,6 +2018,8 @@
           setOfferingStatus(subject, selected.section, offeringStatus(appState.prefs, subject, selected.section) === "avoid" ? "available" : "avoid");
         } else if (action === "full") {
           setOfferingStatus(subject, selected.section, "full");
+        } else if (action === "unavailable") {
+          setOfferingStatus(subject, selected.section, "unavailable");
         }
       });
       ui.boardEditor.addEventListener("change", event => {
@@ -1710,6 +2051,21 @@
         const select = event.target.closest("select[data-offering-status]");
         if (!select) return;
         setOfferingStatus(select.dataset.offeringStatus, select.dataset.section, select.value);
+      });
+
+      ui.availabilityScope.addEventListener("change", renderAvailabilityManager);
+      ui.availabilitySection.addEventListener("change", renderAvailabilityManager);
+      ui.availabilitySubject.addEventListener("change", renderAvailabilityManager);
+      ui.applyAvailability.addEventListener("click", applyAvailabilityRule);
+      ui.availabilityRules.addEventListener("click", event => {
+        const offeringButton = event.target.closest("button[data-clear-offering]");
+        if (offeringButton) {
+          const [subjectCode, section] = offeringButton.dataset.clearOffering.split("|");
+          setOfferingStatus(subjectCode, section, "available");
+          return;
+        }
+        const blockButton = event.target.closest("button[data-clear-block]");
+        if (blockButton) setBlockStatus(blockButton.dataset.clearBlock, "available");
       });
 
       ui.riskControls.addEventListener("input", event => {
@@ -1748,6 +2104,7 @@
         const button = event.target.closest("button[data-saved-action]");
         if (!button) return;
         const { savedAction, savedId } = button.dataset;
+        if (savedAction === "latest") loadLatestSchedule();
         if (savedAction === "open") openSavedSchedule(savedId);
         if (savedAction === "copy") copySavedSchedule(savedId);
         if (savedAction === "png") {
@@ -1786,6 +2143,7 @@
       ui.themeButton.addEventListener("click", toggleTheme);
       ui.undoButton.addEventListener("click", undoLastChange);
       ui.resetButton.addEventListener("click", resetPreferences);
+      ui.loadLatestButton.addEventListener("click", loadLatestSchedule);
       ui.previousOption.addEventListener("click", () => navigateOptions(-1));
       ui.nextOption.addEventListener("click", () => navigateOptions(1));
       ui.scheduleOption.addEventListener("change", () => {
@@ -1827,6 +2185,7 @@
 
       loadPreferences();
       loadSavedSchedules();
+      migrateLastSelectionToLatest();
       appState.prefs.locks = {};
       appState.prefs.lastSelection = {};
       appState.manualDraft = {};
@@ -1837,6 +2196,7 @@
       appState.generationAttempted = false;
       savePreferences();
       loadTheme();
+      initializeAvailabilityManager();
       syncPreferenceControls();
       initPanels();
       renderApp();
